@@ -5,7 +5,7 @@
 # Zacord
 
 **Zalo và Lotus Chat, theo cách của Discord.**<br>
-Ứng dụng chat cho máy tính: hai tài khoản trong một cửa sổ, giao diện quen thuộc, dữ liệu nằm trên máy của bạn. 
+Ứng dụng chat cho máy tính: hai tài khoản trong một cửa sổ, giao diện quen thuộc, dữ liệu nằm trên máy của bạn.  
 
 [**⬇ Tải bản mới nhất**](../../releases/latest) · [Tính năng](#-tính-năng) · [Cài đặt](#-cài-đặt) · [Hướng dẫn sử dụng](#-hướng-dẫn-sử-dụng) · [Câu hỏi thường gặp](#-câu-hỏi-thường-gặp)
 
