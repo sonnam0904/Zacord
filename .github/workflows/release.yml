@@ -1,0 +1,251 @@
+# Phát hành Zacord tự động theo Conventional Commits.
+#
+# Mỗi lần push lên `main`: đọc các commit từ tag phát hành gần nhất (vX.Y.Z) →
+#   feat: … → MINOR · fix:/perf: … → PATCH · <type>!: … / "BREAKING CHANGE:" → MAJOR
+#   (docs/chore/ci/refactor/test/style/build… → không phát hành, không build).
+# Có nâng → ghi version mới vào zacord-gpui/Cargo.toml (+ Cargo.lock), commit "chore(release): vX.Y.Z",
+# gắn tag vX.Y.Z, build song song Linux (.deb) · macOS (.dmg universal) · Windows (setup .exe + .zip)
+# rồi tạo GitHub Release đính kèm các gói.
+# Chạy tay (Actions → Release → Run workflow): chọn mức nâng; "none" = chỉ build thử, không phát hành.
+# Push lên nhánh `build/**` → chỉ build thử cả 3 nền tảng (không nâng phiên bản, không phát hành).
+# Push tag `vX.Y.Z` (tay) → build + phát hành đúng phiên bản đó tại commit của tag (không nâng, không commit).
+name: Release
+
+on:
+  push:
+    branches: [main, "build/**"]
+    # Phát hành lại thủ công một phiên bản đã ghi trong Cargo.toml (vd lượt tự động bị lỗi giữa chừng):
+    #   git tag v0.5.1 <commit chore(release): v0.5.1> && git push origin v0.5.1
+    # (tag do CI tự push bằng GITHUB_TOKEN không kích hoạt lại workflow → không chạy trùng.)
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Mức nâng phiên bản (auto = theo commit cuối; none = chỉ build thử)"
+        type: choice
+        options: [auto, patch, minor, major, none]
+        default: none
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # zacord-gpui/.cargo/config.toml thêm `-L .linkshim` theo đường dẫn máy dev → CI bỏ qua.
+  RUSTFLAGS: ""
+
+jobs:
+  version:
+    name: Tính phiên bản
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.calc.outputs.version }}
+      bump: ${{ steps.calc.outputs.bump }}
+      release: ${{ steps.calc.outputs.release }}
+      build: ${{ steps.calc.outputs.build }}
+      ref: ${{ steps.commit.outputs.ref || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tính mức nâng từ commit
+        id: calc
+        env:
+          BEFORE: ${{ github.event.before }}
+          INPUT_BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          CUR="$(sed -n 's/^version = "\(.*\)"/\1/p' zacord-gpui/Cargo.toml | head -1)"
+          NV=zacord-gpui/packaging/ci/next-version.sh
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            # Tag tay: phiên bản = tên tag, phải khớp Cargo.toml tại commit đó (tránh phát hành sai số).
+            TAGV="${{ github.ref_name }}"; TAGV="${TAGV#v}"
+            [ "$TAGV" = "$CUR" ] || { echo "::error::Tag v$TAGV khác version trong Cargo.toml ($CUR)"; exit 1; }
+            echo "version=$CUR" >>"$GITHUB_OUTPUT"
+            echo "bump=tag" >>"$GITHUB_OUTPUT"
+            echo "release=true" >>"$GITHUB_OUTPUT"
+            echo "build=true" >>"$GITHUB_OUTPUT"
+            echo "tagged=true" >>"$GITHUB_OUTPUT"
+            echo "Phát hành lại theo tag: v$CUR"
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_name }}" != "main" ]; then
+            RES="none $CUR"   # nhánh build/**: chỉ build thử
+            BUILD=true
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "$INPUT_BUMP" != "auto" ]; then
+            if [ "$INPUT_BUMP" = "none" ]; then RES="none $CUR"; else RES="$($NV "$CUR" --bump "$INPUT_BUMP")"; fi
+            BUILD=true
+          else
+            # Mọi commit từ tag phát hành gần nhất (vX.Y.Z) → không bỏ sót tính năng nếu một lượt bị lỡ.
+            # Chưa có tag nào → commit của lần push này (push đầu / lịch sử bị ghi đè → commit cuối).
+            LAST_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${{ github.sha }}" 2>/dev/null || true)"
+            if [ -n "$LAST_TAG" ]; then
+              RANGE="$LAST_TAG..${{ github.sha }}"
+            elif [ -n "${BEFORE:-}" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              RANGE="$BEFORE..${{ github.sha }}"
+            else
+              RANGE="${{ github.sha }}~1..${{ github.sha }}"
+            fi
+            echo "Xét commit: $RANGE"
+            RES="$($NV "$CUR" "$RANGE")"
+            BUILD=false
+          fi
+          read -r BUMP VERSION <<<"$RES"
+          if [ "$BUMP" != "none" ]; then RELEASE=true; BUILD=true; else RELEASE=false; fi
+          echo "Phiên bản: $CUR → $VERSION ($BUMP) · release=$RELEASE · build=$BUILD"
+          {
+            echo "version=$VERSION"
+            echo "bump=$BUMP"
+            echo "release=$RELEASE"
+            echo "build=$BUILD"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Ghi phiên bản + commit + tag
+        id: commit
+        if: steps.calc.outputs.release == 'true' && steps.calc.outputs.tagged != 'true'
+        env:
+          VERSION: ${{ steps.calc.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" zacord-gpui/Cargo.toml
+          # Cargo.lock: dòng version ngay sau name = "zacord-gpui".
+          sed -i "/^name = \"zacord-gpui\"$/{n;s/^version = \".*\"/version = \"$VERSION\"/}" zacord-gpui/Cargo.lock
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add zacord-gpui/Cargo.toml zacord-gpui/Cargo.lock
+          git commit -m "chore(release): v$VERSION [skip ci]"
+          git tag -a "v$VERSION" -m "Zacord v$VERSION"
+          # MỘT lần push nguyên tử cho cả commit lẫn tag: hoặc cả hai lên, hoặc không cái nào (trước đây
+          # push tách rời → tag bị GitHub từ chối thì main đã nâng version mà không có tag/release).
+          # Lỗi tạm thời phía GitHub → thử lại vài lần.
+          for i in 1 2 3; do
+            if git push --atomic origin "HEAD:${{ github.ref_name }}" "refs/tags/v$VERSION"; then
+              echo "ref=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Push lỗi (lần $i) — thử lại sau $((i * 10))s"
+            sleep $((i * 10))
+          done
+          echo "::error::Không push được commit + tag v$VERSION"
+          exit 1
+
+  linux:
+    name: Linux (.deb)
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    # Ubuntu 22.04: glibc cũ hơn → .deb chạy được trên nhiều bản phân phối hơn.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            zacord-gpui -> target
+            crates/locord-server -> target
+      - name: Thư viện hệ thống
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config dpkg-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libx11-dev libx11-xcb-dev libwayland-dev libvulkan-dev \
+            libfontconfig1-dev libfreetype-dev liblzma-dev
+      - name: Build .deb
+        run: ./zacord-gpui/packaging/build-deb.sh none
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zacord-linux
+          path: dist/*.deb
+          if-no-files-found: error
+
+  macos:
+    name: macOS (.dmg)
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    # Máy Intel: runner macOS arm64 hay thiếu máy ("not acquired … capacity constraints"). Build
+    # universal (arm64 + x86_64) chéo được trên Intel, và binary universal chạy kiểm tra được ngay.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            zacord-gpui -> target
+            crates/locord-server -> target
+      - name: Build .dmg (universal)
+        run: ./zacord-gpui/packaging/build-dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zacord-macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows (setup + zip)
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            zacord-gpui -> target
+            crates/locord-server -> target
+      - name: Inno Setup
+        run: |
+          if [ ! -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then choco install innosetup -y --no-progress; fi
+      - name: Build bộ cài
+        run: ./zacord-gpui/packaging/build-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zacord-windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [version, linux, macos, windows]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Tạo release v${{ needs.version.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          ls -la dist
+          gh release create "v$VERSION" dist/* \
+            --repo "${{ github.repository }}" \
+            --title "Zacord v$VERSION" \
+            --generate-notes \
+            --notes "Cài đặt: Linux \`sudo apt install ./zacord-gpui_${VERSION}_amd64.deb\` · macOS mở .dmg (universal: Apple Silicon M1/M2/M3… và Intel), kéo Zacord vào Applications (lần đầu: chuột phải → Open) · Windows chạy *-setup.exe (SmartScreen: More info → Run anyway)."

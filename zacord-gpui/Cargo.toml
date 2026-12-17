@@ -1,0 +1,62 @@
+[package]
+name = "zacord-gpui"
+version = "0.7.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Zacord — Zalo client with a Discord-style UI (GPUI port of the Qt6 frontend)"
+
+build = "build.rs"
+
+[[bin]]
+name = "zacord-gpui"
+path = "src/main.rs"
+
+# Không thuộc workspace zca-rs (toolchain/lock riêng cho GPUI).
+[workspace]
+
+# Ghim vào commit zed có rust-toolchain 1.93 (khớp rustc 1.93.1 cài sẵn).
+[dependencies]
+gpui = { git = "https://github.com/zed-industries/zed", rev = "14f37ed5024bbccff2200797d1d9bf69aee01d66", package = "gpui" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "14f37ed5024bbccff2200797d1d9bf69aee01d66", package = "gpui_platform" }
+unicode-segmentation = "1"
+serde_json = "1"
+anyhow = "1"
+futures = "0.3"
+chrono = "0.4"
+base64 = "0.22"
+image = { version = "0.25", default-features = false }
+ureq = { version = "2", features = ["json"] }
+# prctl(PR_SET_PDEATHSIG) cho tiến trình mpv của trình phát âm thanh.
+libc = "0.2"
+log = "0.4"
+qrcodegen = "1.8"
+calamine = { version = "0.38.0", features = ["dates"] }
+pulldown-cmark = "0.13.6"
+# X11 (clipboard, phím tắt toàn hệ thống, nhúng mpv…) + AT-SPI (vị trí con trỏ gõ phím ở app khác, qua D-Bus).
+# Biên dịch được trên mọi nền tảng; macOS / Windows không có X11 / AT-SPI → kết nối thất bại → các tính năng
+# đó tự tắt (mọi chỗ dùng đều xử lý connect lỗi).
+x11rb = { version = "0.13", features = ["xfixes", "xtest"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[build-dependencies]
+# Nhúng icon + thông tin phiên bản vào Zacord.exe (chỉ dùng khi build cho Windows, xem build.rs).
+winresource = "0.1"
+
+# ---- Riêng từng nền tảng ----
+[target.'cfg(target_os = "linux")'.dependencies]
+# default features của gpui_platform rỗng → trên Linux phải bật x11/wayland, nếu không current_platform() unreachable!().
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "14f37ed5024bbccff2200797d1d9bf69aee01d66", package = "gpui_platform", features = ["x11", "wayland"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# font-kit: nạp font hệ thống; runtime_shaders: biên dịch shader Metal lúc chạy (khỏi cần Metal toolchain lúc build).
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "14f37ed5024bbccff2200797d1d9bf69aee01d66", package = "gpui_platform", features = ["font-kit", "runtime_shaders"] }
+# objc: gọi AppKit đặt số trên icon Dock (src/badge.rs) — cùng bản 0.2 mà GPUI dùng.
+objc = "0.2"
+
+[profile.dev]
+debug = "line-tables-only"
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+strip = true

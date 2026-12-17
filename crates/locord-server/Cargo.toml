@@ -1,0 +1,20 @@
+[package]
+name = "locord-server"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Backend Lotus Chat cho Zacord: cầu REST + SSE giữa GUI Zacord và máy chủ Lotus Chat (MTProto); --demo = dữ liệu mẫu"
+
+[workspace]
+
+[dependencies]
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+aes = "0.8"
+num-bigint = "0.4"
+flate2 = "1"
+# Số ngẫu nhiên của hệ điều hành (Linux / macOS / Windows) — khoá MTProto, token kho bảo mật.
+getrandom = "0.2"
+# Giờ địa phương cho câu nhắc lịch gửi Lota (trợ lý nhắc lịch của Lotus).
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

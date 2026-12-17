@@ -1,0 +1,25 @@
+services:
+  # Ứng dụng zca-server (Rust). Không còn MongoDB/Kafka — mọi dữ liệu nằm trong SQLite.
+  app:
+    build: .
+    environment:
+      SQLITE_PATH: /app/data/zca.db
+      DOMAIN: localhost
+      RUST_LOG: info
+      # Trong container phải nghe mọi địa chỉ thì port mapping mới tới được; chỉ publish ra loopback
+      # của máy chủ bên dưới → API (không xác thực) không lộ ra mạng LAN.
+      ZCA_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:29467:29467"
+    volumes:
+      # DB SQLite (credentials + toàn bộ tin nhắn) được giữ lại qua các lần restart.
+      - zca-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:29467/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  zca-data:

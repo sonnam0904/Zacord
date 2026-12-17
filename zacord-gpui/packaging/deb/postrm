@@ -1,0 +1,25 @@
+#!/bin/sh
+# postrm zacord-gpui: gỡ gói (remove/purge, KHÔNG phải nâng cấp) → xoá icon trên màn hình nền mà
+# postinst đã tạo cho người dùng đang chạy lệnh gỡ. Dữ liệu ~/.local/share/zacord giữ nguyên.
+set -e
+
+case "$1" in
+    remove|purge)
+        user="${SUDO_USER:-}"
+        if [ -z "$user" ] && [ -n "${PKEXEC_UID:-}" ]; then
+            user="$(getent passwd "$PKEXEC_UID" | cut -d: -f1)"
+        fi
+        if [ -n "$user" ] && [ "$user" != root ] && entry="$(getent passwd "$user")"; then
+            home="$(echo "$entry" | cut -d: -f6)"
+            desk="$(runuser -u "$user" -- xdg-user-dir DESKTOP 2>/dev/null || true)"
+            [ -n "$desk" ] || desk="$home/Desktop"
+            link="$desk/zacord.desktop"
+            if [ "$desk" != "$home" ] && grep -q '^Exec=zacord' "$link" 2>/dev/null; then
+                rm -f "$link"
+            fi
+            rm -f "$home/.local/share/zacord/.desktop-shortcut"
+        fi
+        ;;
+esac
+
+exit 0

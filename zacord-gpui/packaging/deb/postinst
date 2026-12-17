@@ -1,0 +1,51 @@
+#!/bin/sh
+# postinst zacord-gpui: đặt icon Zacord lên MÀN HÌNH NỀN của người dùng đã chạy lệnh cài
+# (sudo apt/dpkg → SUDO_USER; pkexec/GUI → PKEXEC_UID). Thư mục màn hình nền lấy theo xdg-user-dir
+# (vd "~/Màn hình nền" trên máy tiếng Việt). Chỉ tạo MỘT lần cho mỗi người dùng (đánh dấu trong
+# ~/.local/share/zacord): người dùng tự xoá icon thì các lần nâng cấp sau không tạo lại.
+set -e
+
+SRC=/usr/share/applications/zacord.desktop
+
+shortcut_for() {
+    user="$1"
+    [ -n "$user" ] && [ "$user" != root ] || return 0
+    entry="$(getent passwd "$user")" || return 0
+    uid="$(echo "$entry" | cut -d: -f3)"
+    gid="$(echo "$entry" | cut -d: -f4)"
+    home="$(echo "$entry" | cut -d: -f6)"
+    [ -d "$home" ] || return 0
+    desk="$(runuser -u "$user" -- xdg-user-dir DESKTOP 2>/dev/null || true)"
+    [ -n "$desk" ] || desk="$home/Desktop"
+    # xdg-user-dir trả về $HOME khi chưa cấu hình thư mục màn hình nền → bỏ qua (không rải icon ra $HOME).
+    [ "$desk" != "$home" ] && [ -d "$desk" ] || return 0
+    link="$desk/zacord.desktop"
+    marker="$home/.local/share/zacord/.desktop-shortcut"
+    if [ -e "$link" ]; then
+        # Icon của mình (bản cũ) → làm mới nội dung; file lạ trùng tên → không đụng.
+        grep -q '^Exec=zacord' "$link" 2>/dev/null || return 0
+    elif [ -e "$marker" ]; then
+        return 0
+    fi
+    install -m 755 -o "$uid" -g "$gid" "$SRC" "$link"
+    runuser -u "$user" -- mkdir -p "$home/.local/share/zacord"
+    runuser -u "$user" -- touch "$marker"
+    # GNOME (Desktop Icons NG) cần đánh dấu "tin cậy" mới cho chạy icon; không có phiên đồ hoạ thì bỏ qua.
+    if [ -S "/run/user/$uid/bus" ] && command -v gio >/dev/null 2>&1; then
+        runuser -u "$user" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+            gio set "$link" metadata::trusted true >/dev/null 2>&1 || true
+    fi
+    echo "Zacord: đã tạo icon trên màn hình nền: $link"
+}
+
+case "$1" in
+    configure)
+        user="${SUDO_USER:-}"
+        if [ -z "$user" ] && [ -n "${PKEXEC_UID:-}" ]; then
+            user="$(getent passwd "$PKEXEC_UID" | cut -d: -f1)"
+        fi
+        shortcut_for "$user" || true
+        ;;
+esac
+
+exit 0

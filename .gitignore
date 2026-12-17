@@ -1,0 +1,49 @@
+# Rust build output
+/target
+**/*.rs.bk
+
+# SQLite database (credentials + messages) — runtime data, never commit
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Environment / secrets (keep .env.example tracked)
+.env
+.env.local
+.env.*.local
+
+# QR code written during login
+qr.png
+*.qr.png
+
+# DEV-only BinNet reverse-engineering scripts (need native db-cross-v4, not shipped)
+/scripts/binnet_oracle.js
+/scripts/binnet_probe.js
+/scripts/binnet_probe2.js
+/scripts/binnet_probe3.js
+/scripts/binnet_gen.js
+
+# Logs / temp
+*.log
+/tmp/
+zca-sync-*/
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+dist/
+
+ZaloSetup-*.exe
+# Bộ cài của bên thứ ba (Lotus Chat) — tải từ trang chính thức, không commit.
+Setup_LChat_*.exe
+
+.codegraph/
+/crates/locord-server/target
+__pycache__/

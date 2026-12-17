@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Tự khởi động backend `zca-server` ĐI KÈM app (bản macOS .app / Windows) — tương đương
+// packaging/zacord-launcher.sh của bản Linux, viết bằng Rust để chạy được mọi nền tảng:
+//   * Chỉ chạy khi KHÔNG truyền base_url và có `zca-server[.exe]` cạnh file chạy của app.
+//   * Server Zacord còn sống (server.port trong thư mục dữ liệu + /healthz trả lời) → dùng lại.
+//   * Không thì dò cổng trống từ 29467 (ZACORD_PORT để đổi), khởi động server ở đó (SQLITE_PATH +
+//     log trong thư mục dữ liệu), chờ /healthz; server thoát sớm (cổng vừa bị giành) → thử cổng kế.
+//   * App thoát → tắt server do chính nó khởi động.
+
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const DEFAULT_PORT: u16 = 29467;
+const PORT_TRIES: u16 = 50;
+
+static CHILD: Mutex<Option<Child>> = Mutex::new(None);
+/// `locord-server` (backend Lotus Chat) do app khởi động.
+static LOTUS_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+
+/// Cổng mặc định của locord-server (backend Lotus Chat).
+pub const LOTUS_DEFAULT_PORT: u16 = 3003;
+
+/// Thư mục dữ liệu của backend (DB, log, server.port).
+pub fn data_dir() -> PathBuf {
+    let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    if cfg!(windows) {
+        if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(dir).join("Zacord");
+        }
+    }
+    if cfg!(target_os = "macos") {
+        return home().join("Library/Application Support/Zacord");
+    }
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".local/share"))
+        .join("zacord")
+}
+
+/// `zca-server` đi kèm: cạnh file chạy (Windows / Linux tarball) hoặc trong `Contents/MacOS` của .app.
+fn bundled_server() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let name = crate::platform::exe_name("zca-server");
+    [dir.join(&name), dir.join("../Resources").join(&name)].into_iter().find(|p| crate::platform::is_executable(p))
+}
+
+fn healthy(port: u16) -> bool {
+    ureq::get(&format!("http://127.0.0.1:{port}/healthz"))
+        .timeout(Duration::from_millis(800))
+        .call()
+        .is_ok_and(|r| r.status() == 200)
+}
+
+/// Cổng `port` còn trống? (thử giữ cả 0.0.0.0 — server lắng nghe mọi địa chỉ — lẫn 127.0.0.1).
+fn port_free(port: u16) -> bool {
+    TcpListener::bind(("0.0.0.0", port)).is_ok() && TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+fn spawn(server: &Path, port: u16, dir: &Path) -> std::io::Result<Child> {
+    let log = std::fs::File::create(dir.join("server.log"))?;
+    let mut command = Command::new(server);
+    command
+        .arg("--port")
+        .arg(port.to_string())
+        .env("SQLITE_PATH", dir.join("zca.db"))
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    crate::platform::no_console(&mut command);
+    command.spawn()
+}
+
+/// Có `zca-server` đi kèm → bảo đảm server đang chạy và trả base_url của nó. `None` = không có server
+/// đi kèm (bản dev / .deb: launcher bash lo) → dùng base_url mặc định.
+pub fn ensure_server() -> Option<Result<String, String>> {
+    if std::env::var_os("ZACORD_NO_SPAWN").is_some() {
+        return None;
+    }
+    let Some(server) = bundled_server() else {
+        return dev_server("zca-server", DEFAULT_PORT);
+    };
+    let dir = data_dir();
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return Some(Err(format!("Không tạo được thư mục dữ liệu {}: {e}", dir.display())));
+    }
+    let port_file = dir.join("server.port");
+
+    // 1) Server Zacord đang chạy (cửa sổ khác / lần chạy trước chưa tắt) → dùng lại.
+    if let Some(port) = std::fs::read_to_string(&port_file).ok().and_then(|s| s.trim().parse::<u16>().ok()) {
+        if healthy(port) {
+            return Some(Ok(format!("http://127.0.0.1:{port}")));
+        }
+    }
+
+    // 2) Khởi động ở cổng trống đầu tiên.
+    let base: u16 = std::env::var("ZACORD_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT);
+    let mut last_err = String::from("không tìm được cổng trống");
+    for port in base..base.saturating_add(PORT_TRIES) {
+        if !port_free(port) {
+            continue;
+        }
+        let mut child = match spawn(&server, port, &dir) {
+            Ok(c) => c,
+            Err(e) => return Some(Err(format!("Không chạy được {}: {e}", server.display()))),
+        };
+        let started = Instant::now();
+        let ready = loop {
+            if healthy(port) {
+                break true;
+            }
+            if child.try_wait().ok().flatten().is_some() || started.elapsed() > Duration::from_secs(30) {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        if ready {
+            let _ = std::fs::write(&port_file, port.to_string());
+            if port != base {
+                log::warn!("zacord: cổng {base} đang bận → dùng cổng {port}");
+            }
+            *CHILD.lock().unwrap() = Some(child);
+            return Some(Ok(format!("http://127.0.0.1:{port}")));
+        }
+        if child.try_wait().ok().flatten().is_none() {
+            // Còn sống mà không trả /healthz → treo: dừng, không thử tiếp kẻo mở nhiều server.
+            let _ = child.kill();
+            return Some(Err(format!("zca-server không phản hồi, xem {}", dir.join("server.log").display())));
+        }
+        last_err = format!("zca-server thoát sớm ở cổng {port}, xem {}", dir.join("server.log").display());
+    }
+    Some(Err(last_err))
+}
+
+/// Backend Lotus Chat: `locord-server` đi kèm (cạnh file chạy) → bảo đảm nó đang chạy và trả base_url.
+/// `None` = không có server đi kèm (bản dev: run.sh lo) → dùng base_url mặc định.
+pub fn ensure_lotus_server() -> Option<Result<String, String>> {
+    if std::env::var_os("ZACORD_NO_SPAWN").is_some() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let name = crate::platform::exe_name("locord-server");
+    let Some(server) = [dir.join(&name), dir.join("../Resources").join(&name)]
+        .into_iter()
+        .find(|p| crate::platform::is_executable(p))
+    else {
+        return dev_server("locord-server", LOTUS_DEFAULT_PORT);
+    };
+    let base: u16 = std::env::var("ZACORD_LOTUS_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(LOTUS_DEFAULT_PORT);
+    // Đang chạy sẵn (lần chạy trước / cửa sổ khác) → dùng lại.
+    if healthy(base) {
+        return Some(Ok(format!("http://127.0.0.1:{base}")));
+    }
+    let data = data_dir();
+    let _ = std::fs::create_dir_all(&data);
+    for port in base..base.saturating_add(10) {
+        if !port_free(port) {
+            continue;
+        }
+        let log = match std::fs::File::create(data.join("lotus-server.log")) {
+            Ok(f) => f,
+            Err(e) => return Some(Err(format!("Không ghi được log locord-server: {e}"))),
+        };
+        let mut command = Command::new(&server);
+        command.arg("--port").arg(port.to_string()).current_dir(&data).stdin(Stdio::null());
+        if let Ok(err) = log.try_clone() {
+            command.stdout(log).stderr(err);
+        }
+        crate::platform::no_console(&mut command);
+        let mut child = match command.spawn() {
+            Ok(c) => c,
+            Err(e) => return Some(Err(format!("Không chạy được {}: {e}", server.display()))),
+        };
+        let started = Instant::now();
+        while !healthy(port) && child.try_wait().ok().flatten().is_none() && started.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if healthy(port) {
+            *LOTUS_CHILD.lock().unwrap() = Some(child);
+            return Some(Ok(format!("http://127.0.0.1:{port}")));
+        }
+        let _ = child.kill();
+    }
+    Some(Err("locord-server không khởi động được".into()))
+}
+
+/// Bản dev (`cargo run` không tham số, không có server đi kèm): dùng server đã build trong repo, giống
+/// run.sh — `zca-server` chạy từ gốc zca-rs (DB `./data/zca.db`) ở :29467, `locord-server` ở :3003. Đang
+/// chạy sẵn → dùng lại; không thì khởi động (log ở /tmp/zacord-server.log, /tmp/locord-server.log) và để
+/// nó chạy tiếp sau khi app thoát, như run.sh. Chưa build server → `None` (dùng URL mặc định).
+fn dev_server(name: &str, port: u16) -> Option<Result<String, String>> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let url = format!("http://127.0.0.1:{port}");
+    if healthy(port) {
+        return Some(Ok(url));
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.to_path_buf();
+    let target = if name == "zca-server" { root.join("target") } else { root.join("crates").join(name).join("target") };
+    let exe = crate::platform::exe_name(name);
+    let server = ["debug", "release"].iter().map(|p| target.join(p).join(&exe)).find(|p| crate::platform::is_executable(p));
+    let Some(server) = server else {
+        return Some(Err(format!("Chưa build {name} (chạy zacord-gpui/run.sh hoặc cargo build cho {name})")));
+    };
+    let log_path = std::env::temp_dir().join(format!("{}.log", if name == "zca-server" { "zacord-server" } else { name }));
+    let log = match std::fs::File::create(&log_path) {
+        Ok(f) => f,
+        Err(e) => return Some(Err(format!("Không ghi được {}: {e}", log_path.display()))),
+    };
+    let mut command = Command::new(&server);
+    command.arg("--port").arg(port.to_string()).current_dir(&root).stdin(Stdio::null());
+    if let Ok(err) = log.try_clone() {
+        command.stdout(log).stderr(err);
+    }
+    crate::platform::no_console(&mut command);
+    let mut child = match command.spawn() {
+        Ok(c) => c,
+        Err(e) => return Some(Err(format!("Không chạy được {}: {e}", server.display()))),
+    };
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(30) {
+        if healthy(port) {
+            log::info!("zacord: đã bật {} ở :{port} (log {})", server.display(), log_path.display());
+            return Some(Ok(url));
+        }
+        if child.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Some(Err(format!("{name} không khởi động được, xem {}", log_path.display())))
+}
+
+/// Tắt server do app khởi động (gọi khi app thoát).
+pub fn shutdown() {
+    if let Some(mut child) = LOTUS_CHILD.lock().unwrap().take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if let Some(mut child) = CHILD.lock().unwrap().take() {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(data_dir().join("server.port"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Chạy thật: `ZACORD_TEST_SERVER=<đường dẫn zca-server> cargo test server_launch -- --ignored`.
+    /// Chép server cạnh file test, chiếm sẵn cổng gốc → phải tự sang cổng kế, rồi dùng lại, rồi tắt.
+    #[test]
+    #[ignore]
+    fn spawns_on_free_port_and_reuses() {
+        let Some(src) = std::env::var_os("ZACORD_TEST_SERVER") else { return };
+        let exe_dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        std::fs::copy(&src, exe_dir.join(crate::platform::exe_name("zca-server"))).unwrap();
+        let data = std::env::temp_dir().join(format!("zacord-launch-test-{}", std::process::id()));
+        // SAFETY: test chạy đơn luồng ở đây.
+        unsafe {
+            std::env::set_var("XDG_DATA_HOME", &data);
+            std::env::set_var("ZACORD_PORT", "3071");
+            std::env::set_var("ZCA_NO_AUTO_RECONNECT", "1");
+        }
+        let _busy = std::net::TcpListener::bind(("127.0.0.1", 3071)).unwrap();
+        let url = super::ensure_server().unwrap().unwrap();
+        assert_eq!(url, "http://127.0.0.1:3072");
+        assert_eq!(super::ensure_server().unwrap().unwrap(), url); // lần 2: dùng lại
+        super::shutdown();
+        assert!(!super::healthy(3072));
+        let _ = std::fs::remove_file(exe_dir.join(crate::platform::exe_name("zca-server")));
+        let _ = std::fs::remove_dir_all(data);
+    }
+}

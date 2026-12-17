@@ -1,0 +1,40 @@
+[package]
+name = "zca"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust port of zca-js — unofficial Zalo client (login, realtime listener, REST APIs, mobile message sync)."
+
+[dependencies]
+tokio.workspace = true
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+url.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+serde_urlencoded = "0.7"
+
+aes.workspace = true
+cbc.workspace = true
+aes-gcm.workspace = true
+rsa.workspace = true
+md-5.workspace = true
+sha2.workspace = true
+rand.workspace = true
+base64.workspace = true
+hex.workspace = true
+cipher.workspace = true
+
+flate2.workspace = true
+xz2.workspace = true
+rusqlite.workspace = true
+imagesize = "0.13"
+
+tracing.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+async-trait.workspace = true
+bytes.workspace = true

@@ -1,0 +1,2528 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Cầu nối REST + SSE (bề mặt mà GUI Locord gọi) ↔ máy chủ Lotus Chat thật qua MTProto.
+//
+//   GET  /session/register        đăng nhập QR: auth.exportLoginToken → SSE `qrcode` (kt://login?token=…)
+//                                  → (quét bằng app Lotus trên điện thoại) → `success`
+//   GET  /conversations           messages.getDialogs
+//   GET  /messages?threadId=…     messages.getHistory
+//   POST /send {threadId,message} messages.sendMessage
+//   POST /read {threadId}         messages.readHistory / channels.readHistory
+//   GET  /events                  SSE: tin mới từ updates của máy chủ
+//
+// Mã hội thoại: user → "<id>", nhóm thường → "-<id>", channel/siêu nhóm → "-100<id>".
+// Phiên (auth key) lưu ở ~/.config/Locord/lotus-session.json (quyền 600).
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::mtproto::{Client, RpcError};
+use super::tl::Writer;
+use super::{API_HASH, API_ID, BUILT_IN_DCS, MAIN_DC};
+use crate::{now_ms, respond, s, sse_head, Request};
+
+const INPUT_PEER_EMPTY: u32 = 0x7f3b18ea;
+const FILTER_PHOTO_VIDEO: u32 = 0x56e9f0e4;
+const FILTER_PHOTOS: u32 = 0x9609a51c;
+const FILTER_VIDEO: u32 = 0x9fc00e65;
+const FILTER_DOCUMENT: u32 = 0x9eddf188;
+const FILTER_URL: u32 = 0x7ef0dd87;
+const INPUT_PEER_SELF: u32 = 0x7da07ec9;
+const INPUT_PEER_CHAT: u32 = 0x179be863;
+const INPUT_PEER_USER: u32 = 0x7b8e7de6;
+const INPUT_PEER_CHANNEL: u32 = 0x20adaef8;
+const INPUT_CHANNEL: u32 = 0xafeb712e;
+const INPUT_USER_SELF: u32 = 0xf7c1b13f;
+
+#[derive(Clone)]
+enum Peer {
+    User { id: i64, hash: i64 },
+    Chat { id: i64 },
+    Channel { id: i64, hash: i64, ty: i32, board: String },
+}
+
+#[derive(Default)]
+struct Cache {
+    users: HashMap<i64, Value>,
+    chats: HashMap<i64, Value>, // chat + channel, theo id
+    pinned: Vec<String>,
+    /// Kết quả getPinnedDialogs / GET conversations gần nhất — dùng lại khi máy chủ báo FLOOD_WAIT.
+    pinned_raw: Value,
+    last_conversations: Option<Value>,
+    /// Tóm tắt tin đã thấy theo "conv:id" → (nội dung ngắn, người gửi) — dựng khối trích dẫn khi trả lời.
+    msg_summary: HashMap<String, (String, i64)>,
+    /// Kho bảo mật thật của Lotus: hội thoại trong kho (ẩn khỏi danh sách chính), số lần nhập sai,
+    /// khoá tạm sau khi sai nhiều, phiên đã mở khoá (token, hết hạn ms).
+    vault_hidden: HashSet<String>,
+    vault_fails: u32,
+    vault_locked_until: i64,
+    vault_tokens: Vec<(String, i64)>,
+    /// (convId, ts ms) → id tin nhỏ nhất có mốc đó — đổi `beforeTs` của GUI ra offset_id khi phân trang.
+    id_at_ts: HashMap<(String, i64), i64>,
+    /// Kết quả messages.search gần đây: "conv:filter:limit:before" → (lúc lấy ms, JSON).
+    search_cache: HashMap<String, (i64, Value)>,
+    /// Danh sách hội thoại: lúc có kết quả gần nhất, lúc lấy ĐẦY ĐỦ gần nhất + bản đầy đủ đó (getDialogs đã
+    /// ghép mọi trang) và kết quả Mặc kệ / Convo đi kèm — dùng để làm mới nhẹ (chỉ trang đầu).
+    conv_at: i64,
+    full_at: i64,
+    main_full: Value,
+    side_full: (Value, Value),
+}
+
+pub struct Lotus {
+    this: Weak<Lotus>,
+    client: Mutex<Option<Arc<Client>>>,
+    dc: Mutex<i32>,
+    me: Mutex<Option<Value>>,
+    cache: Mutex<Cache>,
+    subscribers: Mutex<Vec<Sender<String>>>,
+    login_signal: Arc<(Mutex<u64>, Condvar)>,
+    /// Đang trong luồng đăng nhập QR → ghi log tên các update máy chủ đẩy về (chẩn đoán).
+    login_diag: AtomicBool,
+    /// Mốc (ms) lượt messages.search gần nhất — giãn các lượt cho khỏi bị FLOOD_WAIT.
+    search_gate: Mutex<i64>,
+    /// Mỗi lúc chỉ một lượt lấy danh sách hội thoại (lượt đến sau đợi rồi dùng kết quả vừa có).
+    conv_flight: Mutex<()>,
+    /// Đang chờ Lota (bot nhắc lịch) trả lời: (id bot, kênh nhận nội dung tin trả lời đầu tiên).
+    lota_wait: Mutex<Option<(i64, Sender<String>)>>,
+    /// Mỗi lúc chỉ một yêu cầu gửi Lota (tránh lẫn câu trả lời của hai yêu cầu).
+    lota_flight: Mutex<()>,
+}
+
+fn session_path() -> std::path::PathBuf {
+    // HOME không có (thường gặp trên Windows) → USERPROFILE; kết quả vd C:\Users\<tên>\.config\Locord.
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(home).join(".config"));
+    base.join("Locord").join("lotus-session.json")
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// Base64 bảng URL (`-_`) CÓ dấu `=` đệm — đúng như Lotus.exe gọi QByteArray::toBase64(Base64UrlEncoding)
+/// (cờ 1, không kèm OmitTrailingEquals) khi dựng QR `kt://login?token=`. App điện thoại báo lỗi nếu thiếu `=`.
+fn b64url(b: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..4 {
+            out.push(if k <= c.len() { T[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// Tham số `data` của auth.chatIdCountLogin đúng như Lotus.exe dựng (0x1081a99..0x1081b50):
+/// `QString(QChar(user.id)).toUtf8()` — id bị cắt còn 16 bit thấp rồi coi là MỘT ký tự UTF-16
+/// (hàm 0x2ccf7c0 là QString::QString(QChar)). Nửa surrogate lẻ thì Qt 5 mã hoá thành '?'.
+fn count_login_data(user_id: i64) -> Vec<u8> {
+    match char::from_u32(user_id as u32 & 0xffff) {
+        Some(c) => c.to_string().into_bytes(),
+        None => b"?".to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Mẫu lấy từ dữ liệu thật của máy chủ Lotus (đã rút gọn).
+    #[test]
+    fn lota_reminder_sentence() {
+        use chrono::TimeZone;
+        let ms = chrono::Local.with_ymd_and_hms(2026, 12, 17, 12, 0, 0).single().unwrap().timestamp_millis();
+        assert_eq!(super::reminder_when(ms, 0), "nhắc hẹn lúc 12:00 ngày 17/12/2026, không lặp lại");
+        assert_eq!(super::reminder_when(ms, 2), "nhắc hẹn lúc 12:00 ngày 17/12/2026, lặp lại hằng tuần");
+        // Câu trả lời thật của Lota.
+        let ok = "Đã lưu lịch hẹn “họp nhóm” vào lúc 12:00 ngày 17/12/2026 (Dương lịch), không lặp lại.";
+        assert!(super::lota_confirmed(ok, &["đã lưu"]));
+        assert!(!super::lota_confirmed("Bạn muốn nhắc việc gì vào ngày mai?", &["đã lưu", "đã tạo"]));
+    }
+
+    #[test]
+    fn mentions_and_reaction_codes() {
+        use super::{mentions_json, reaction_code, reaction_id};
+        use serde_json::json;
+        // Mẫu theo dữ liệu thật (tên đã thay): 2 thực thể tag, offset UTF-16.
+        let text = "Trần Văn Bình an do nhờ các anh check";
+        let ents = json!([
+            { "_": "messageEntityMentionName", "offset": 0, "length": 13, "user_id": 1000001 },
+            { "_": "messageEntityMentionName", "offset": 14, "length": 5, "user_id": 1000002 },
+            { "_": "messageEntityTextUrl", "offset": 0, "length": 3, "url": "x" },
+        ]);
+        let m = mentions_json(text, &ents);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0]["text"], "Trần Văn Bình");
+        assert_eq!(m[0]["uid"], "1000001");
+        assert_eq!(m[1]["text"], "an do");
+        // Thực thể lệch độ dài → bỏ, không panic.
+        assert!(mentions_json("ab", &json!([{ "_": "messageEntityMentionName", "offset": 1, "length": 9, "user_id": 1 }])).is_empty());
+        assert_eq!(reaction_code("reactionLike"), "/-heart");
+        assert_eq!(reaction_id("/-heart"), Some(0xc9aebdf8));
+        assert_eq!(reaction_id(":>"), Some(0x1deeb527)); // 😆
+        assert_eq!(reaction_id("/-strong"), Some(0xd00ff6f5)); // 👍
+        assert_eq!(reaction_id("/-rose"), None);
+    }
+
+    #[test]
+    fn media_content_maps_real_samples() {
+        use super::media_content;
+        use serde_json::json;
+        let photo = json!({"_": "messageMediaPhoto", "photo": {"_": "photoCdn", "w": 1107, "h": 697, "link_cdn": "https://cdn/x.jpg"}});
+        let (t, c) = media_content(&photo, "chú thích", 146577, &json!("2129782679506878464"));
+        assert_eq!(t, "photo");
+        assert_eq!((c["url"].as_str(), c["caption"].as_str(), c["width"].as_i64()), (Some("https://cdn/x.jpg"), Some("chú thích"), Some(1107)));
+        assert_eq!(c["album"]["id"], "2129782679506878464");
+
+        let doc = |attrs: serde_json::Value, mime: &str, thumb: &str| json!({"_": "messageMediaDocument", "document": {
+            "_": "documentCDN", "attributes": attrs, "mime_type": mime, "size": 249318, "thumb_cdn": thumb, "link_cdn": "https://cdn/f"}});
+        let (t, c) = media_content(&doc(json!([{"_": "documentAttributeFilename", "file_name": "Bang-gia.html"}]), "text/html", ""), "nhờ e", 1, &json!(null));
+        assert_eq!((t.as_str(), c["name"].as_str(), c["ext"].as_str(), c["caption"].as_str()), ("file", Some("Bang-gia.html"), Some("html"), Some("nhờ e")));
+
+        let video = doc(json!([{"_": "documentAttributeFilename", "file_name": "a.mp4"}, {"_": "documentAttributeVideo", "duration": 8, "w": 1920, "h": 1052}]), "video/mp4", "https://cdn/t.jpg");
+        let (t, c) = media_content(&video, "", 1, &json!(null));
+        assert_eq!((t.as_str(), c["thumb"].as_str(), c["duration"].as_i64()), ("video", Some("https://cdn/t.jpg"), Some(8)));
+
+        let image_file = doc(json!([{"_": "documentAttributeFilename", "file_name": "a.png"}, {"_": "documentAttributeImageSize", "w": 263, "h": 184}]), "image/png", "https://cdn/t.jpg");
+        assert_eq!(media_content(&image_file, "", 1, &json!(null)).0, "photo");
+
+        let web = json!({"_": "messageMediaWebPage", "webpage": {"_": "webPage", "url": "https://bizfly.vn/a.html", "title": "Bizfly AI",
+            "description": "mô tả", "photo": {"_": "photoCdn", "link_cdn": "https://cdn/p.jpg"}}});
+        let (t, c) = media_content(&web, "xem https://bizfly.vn/a.html", 1, &json!(null));
+        assert_eq!((t.as_str(), c["site"].as_str(), c["thumb"].as_str(), c["title"].as_str()), ("link", Some("bizfly.vn"), Some("https://cdn/p.jpg"), Some("Bizfly AI")));
+
+        assert_eq!(media_content(&json!({"_": "messageMediaEmpty"}), "chào", 1, &json!(null)), ("text".to_string(), json!("chào")));
+    }
+
+    #[test]
+    fn count_login_data_is_one_utf16_unit() {
+        assert_eq!(super::count_login_data(816_008), "\u{7388}".as_bytes()); // 0xC7388 → U+7388
+        assert_eq!(super::count_login_data(0x41), b"A");
+        assert_eq!(super::count_login_data(0x1_d800), b"?");
+    }
+
+    #[test]
+    fn b64url_keeps_padding() {
+        assert_eq!(super::b64url(b"a"), "YQ==");
+        assert_eq!(super::b64url(b"ab"), "YWI=");
+        assert_eq!(super::b64url(b"abc"), "YWJj");
+        assert_eq!(super::b64url(&[0xfb, 0xff]), "-_8=");
+    }
+}
+
+/// Bản rút gọn của một giá trị TL để ghi log: giữ tên constructor, tên trường và số; mọi chuỗi
+/// (tên, số điện thoại, access_hash, token, session id…) chỉ còn độ dài.
+fn redact(v: &Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(format!("<{} ký tự>", s.chars().count())),
+        Value::Array(a) => Value::Array(a.iter().map(redact).collect()),
+        Value::Object(o) => {
+            Value::Object(o.iter().map(|(k, x)| (k.clone(), if k == "_" { x.clone() } else { redact(x) })).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// "updates[updateLoginToken, updateNewMessage]" — tên bản tin + các update bên trong.
+fn update_names(v: &Value) -> String {
+    let top = v["_"].as_str().unwrap_or("?");
+    let inner: Vec<&str> = match (v["updates"].as_array(), v["update"]["_"].as_str()) {
+        (Some(a), _) => a.iter().map(|u| u["_"].as_str().unwrap_or("?")).collect(),
+        (None, Some(u)) => vec![u],
+        _ => Vec::new(),
+    };
+    if inner.is_empty() { top.to_string() } else { format!("{top}[{}]", inner.join(", ")) }
+}
+
+fn i64v(v: &Value) -> i64 {
+    match v {
+        Value::Number(n) => n.as_i64().unwrap_or(0),
+        Value::String(s) => s.parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// URL avatar từ `user.photo` / `chat.photo`. Lotus đưa ảnh lên CDN riêng: userProfilePhotoCDN /
+/// chatPhotoCdn mang sẵn `link_cdn` https. Kiểu cũ (userProfilePhoto/chatPhoto với FileLocation, phải
+/// tải qua upload.getFile) chưa hỗ trợ → "" để GUI hiện chữ cái đầu.
+fn photo_url(p: &Value) -> String {
+    match p["_"].as_str() {
+        Some("userProfilePhotoCDN" | "chatPhotoCdn") => {
+            p["link_cdn"].as_str().filter(|l| l.starts_with("http")).unwrap_or("").to_string()
+        }
+        _ => String::new(),
+    }
+}
+
+fn dc_addr(dc: i32) -> String {
+    let (_, ip, port) = BUILT_IN_DCS.iter().find(|d| d.0 as i32 == dc).copied().unwrap_or(BUILT_IN_DCS[0]);
+    format!("{ip}:{port}")
+}
+
+impl Lotus {
+    pub fn new() -> Arc<Lotus> {
+        let lotus = Arc::new_cyclic(|this| Lotus {
+            this: this.clone(),
+            client: Mutex::new(None),
+            dc: Mutex::new(MAIN_DC),
+            me: Mutex::new(None),
+            cache: Mutex::new(Cache::default()),
+            subscribers: Mutex::new(Vec::new()),
+            login_signal: Arc::new((Mutex::new(0), Condvar::new())),
+            login_diag: AtomicBool::new(false),
+            search_gate: Mutex::new(0),
+            conv_flight: Mutex::new(()),
+            lota_wait: Mutex::new(None),
+            lota_flight: Mutex::new(()),
+        });
+        // Có phiên cũ → kiểm tra còn hiệu lực (ở nền, không chặn việc mở cổng HTTP).
+        let l = lotus.clone();
+        std::thread::spawn(move || {
+            if l.load_session().is_some() {
+                match l.fetch_me() {
+                    Ok(_) => {
+                        eprintln!("lotus: đã đăng nhập (phiên đã lưu)");
+                        l.start_updates();
+                    }
+                    Err(e) => {
+                        // Khoá vĩnh viễn hỏng (vd đăng nhập dở) → bỏ, lần quét QR tới tạo khoá mới.
+                        eprintln!("lotus: phiên đã lưu không dùng được ({e}) — cần quét QR lại");
+                        if let Some(c) = l.client.lock().unwrap().take() {
+                            c.close();
+                        }
+                        let _ = std::fs::remove_file(session_path());
+                    }
+                }
+            }
+        });
+        lotus
+    }
+
+    // ---- phiên ----
+
+    fn load_session(&self) -> Option<()> {
+        let txt = std::fs::read_to_string(session_path()).ok()?;
+        let v: Value = serde_json::from_str(&txt).ok()?;
+        let key = unhex(v["authKey"].as_str()?)?;
+        let dc = v["dc"].as_i64().unwrap_or(MAIN_DC as i64) as i32;
+        *self.dc.lock().unwrap() = dc;
+        let mut k = [0u8; 256];
+        k.copy_from_slice(key.get(..256)?);
+        self.connect(dc, Some(k)).ok().map(|_| ())
+    }
+
+    fn save_session(&self, client: &Client) {
+        let path = session_path();
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        let body = json!({ "dc": client.dc, "authKey": hex(&client.perm_key) }).to_string();
+        let tmp = path.with_extension("tmp");
+        let ok = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode_600()
+            .open(&tmp)
+            .and_then(|mut f| f.write_all(body.as_bytes()));
+        if ok.is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+
+    fn connect(&self, dc: i32, key: Option<[u8; 256]>) -> Result<Arc<Client>, RpcError> {
+        let (client, updates) = Client::connect(dc, &dc_addr(dc), key)?;
+        // Như Lotus.exe (tdesktop): RPC đầu tiên của kết nối là help.getConfig — chính nó mang
+        // invokeWithLayer(initConnection…) để máy chủ ghi thông tin thiết bị TRƯỚC khi có
+        // auth.exportLoginToken. (Thử 2026-12-02: bọc initConnection quanh exportLoginToken thì quét QR
+        // xong phiên bị 401 AUTH_KEY_INVALID.)
+        match client.invoke_raw(&Writer::new(0xc4f9186b).finish()) {
+            Ok(r) => match super::tl::decode(&r) {
+                Ok(c) => {
+                    let dcs: Vec<String> = c["dc_options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|d| format!("{}={}:{}", d["id"], d["ip_address"].as_str().unwrap_or("?"), d["port"]))
+                        .collect();
+                    eprintln!("lotus: help.getConfig OK — this_dc={} pfs_enabled={} dc: {}", c["this_dc"], c["pfs_enabled"] == true, dcs.join(" "));
+                }
+                Err(e) => eprintln!("lotus: help.getConfig OK ({} byte, không giải mã được: {e})", r.len()),
+            },
+            Err(e) => eprintln!("lotus: help.getConfig lỗi: {e}"),
+        }
+        if let Some(old) = self.client.lock().unwrap().replace(client.clone()) {
+            old.close();
+        }
+        *self.dc.lock().unwrap() = dc;
+        self.save_session(&client);
+        self.spawn_update_loop(updates);
+        Ok(client)
+    }
+
+    /// Client đang dùng; rớt kết nối thì nối lại bằng auth key cũ; chưa có thì tạo mới.
+    fn client(&self) -> Result<Arc<Client>, RpcError> {
+        let current = self.client.lock().unwrap().clone();
+        match current {
+            Some(c) if c.is_alive() => Ok(c),
+            Some(c) => {
+                let dc = c.dc;
+                let c = self.connect(dc, Some(c.perm_key))?;
+                if self.me.lock().unwrap().is_some() {
+                    let _ = self.call(&Writer::new(0xedd4882a).finish()); // updates.getState → máy chủ đẩy update lại
+                }
+                Ok(c)
+            }
+            None => {
+                let dc = *self.dc.lock().unwrap(); // nhả khoá trước khi connect() khoá lại
+                self.connect(dc, None)
+            }
+        }
+    }
+
+    fn call(&self, q: &[u8]) -> Result<Value, RpcError> {
+        self.client()?.invoke(q)
+    }
+
+    /// Đăng xuất: báo máy chủ huỷ khoá phiên (auth.logOut, cố gắng), đóng kết nối, xoá phiên đã lưu và
+    /// cắt mọi luồng SSE đang mở. Lần đăng nhập sau phải quét QR lại.
+    pub fn logout(&self) {
+        if self.logged_in() {
+            if let Err(e) = self.call(&Writer::new(0x5717da40).finish()) {
+                eprintln!("lotus: auth.logOut lỗi (bỏ qua, vẫn xoá phiên ở máy): {e}");
+            }
+        }
+        *self.me.lock().unwrap() = None;
+        *self.cache.lock().unwrap() = Cache::default();
+        if let Some(c) = self.client.lock().unwrap().take() {
+            c.close();
+        }
+        let _ = std::fs::remove_file(session_path());
+        self.subscribers.lock().unwrap().clear();
+        eprintln!("lotus: đã đăng xuất");
+    }
+
+    pub fn logged_in(&self) -> bool {
+        self.me.lock().unwrap().is_some()
+    }
+
+    fn my_id(&self) -> i64 {
+        self.me.lock().unwrap().as_ref().map(|u| i64v(&u["id"])).unwrap_or(0)
+    }
+
+    fn fetch_me(&self) -> Result<Value, RpcError> {
+        let mut w = Writer::new(0x0d91a548); // users.getUsers(Vector<InputUser>)
+        w.u32(super::tl::VECTOR).i32(1).u32(INPUT_USER_SELF);
+        let v = self.call(&w.0)?;
+        let me = v.as_array().and_then(|a| a.first()).cloned().filter(|u| u["_"] == "user");
+        let me = me.ok_or_else(|| RpcError { code: 401, message: "chưa đăng nhập".into() })?;
+        self.ingest_users(std::slice::from_ref(&me));
+        *self.me.lock().unwrap() = Some(me.clone());
+        Ok(me)
+    }
+
+    fn start_updates(&self) {
+        if let Err(e) = self.call(&Writer::new(0xedd4882a).finish()) {
+            eprintln!("lotus: updates.getState lỗi: {e}");
+        }
+    }
+
+    // ---- bộ nhớ đệm user / chat ----
+
+    fn ingest_users(&self, users: &[Value]) {
+        let mut c = self.cache.lock().unwrap();
+        for u in users {
+            let id = i64v(&u["id"]);
+            // bản "min" thiếu access_hash → giữ access_hash cũ
+            let mut u = u.clone();
+            if u.get("access_hash").is_none() {
+                if let Some(old) = c.users.get(&id).and_then(|o| o.get("access_hash")).cloned() {
+                    u["access_hash"] = old;
+                }
+            }
+            c.users.insert(id, u);
+        }
+    }
+
+    fn ingest_chats(&self, chats: &[Value]) {
+        let mut c = self.cache.lock().unwrap();
+        for ch in chats {
+            c.chats.insert(i64v(&ch["id"]), ch.clone());
+        }
+    }
+
+    fn ingest(&self, v: &Value) {
+        if let Some(u) = v["users"].as_array() {
+            self.ingest_users(u);
+        }
+        if let Some(c) = v["chats"].as_array() {
+            self.ingest_chats(c);
+        }
+    }
+
+    fn user_name(&self, id: i64) -> String {
+        let c = self.cache.lock().unwrap();
+        let Some(u) = c.users.get(&id) else { return format!("Người dùng {id}") };
+        if u["deleted"] == true || u["_"] == "userEmpty" {
+            return "Tài khoản đã xóa".into();
+        }
+        let full = [u["first_name"].as_str(), u["last_name"].as_str()]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !full.is_empty() {
+            return full;
+        }
+        u["raw_full_name"].as_str().or(u["username"].as_str()).map(str::to_string).unwrap_or_else(|| format!("Người dùng {id}"))
+    }
+
+    fn conv_name(&self, conv: &str) -> String {
+        match parse_conv(conv) {
+            Some(ConvRef::User(id)) => self.user_name(id),
+            Some(ConvRef::Chat(id)) | Some(ConvRef::Channel(id)) => self
+                .cache
+                .lock()
+                .unwrap()
+                .chats
+                .get(&id)
+                .and_then(|c| c["title"].as_str())
+                .unwrap_or(conv)
+                .to_string(),
+            None => conv.to_string(),
+        }
+    }
+
+    fn user_avatar(&self, id: i64) -> String {
+        self.cache.lock().unwrap().users.get(&id).map(|u| photo_url(&u["photo"])).unwrap_or_default()
+    }
+
+    fn conv_avatar(&self, conv: &str) -> String {
+        match parse_conv(conv) {
+            Some(ConvRef::User(id)) => self.user_avatar(id),
+            Some(ConvRef::Chat(id)) | Some(ConvRef::Channel(id)) => {
+                self.cache.lock().unwrap().chats.get(&id).map(|c| photo_url(&c["photo"])).unwrap_or_default()
+            }
+            None => String::new(),
+        }
+    }
+
+    fn peer(&self, conv: &str) -> Option<Peer> {
+        let c = self.cache.lock().unwrap();
+        Some(match parse_conv(conv)? {
+            ConvRef::User(id) => Peer::User { id, hash: c.users.get(&id).map(|u| i64v(&u["access_hash"])).unwrap_or(0) },
+            ConvRef::Chat(id) => Peer::Chat { id },
+            ConvRef::Channel(id) => {
+                let ch = c.chats.get(&id)?;
+                Peer::Channel {
+                    id,
+                    hash: i64v(&ch["access_hash"]),
+                    ty: ch["type"].as_i64().unwrap_or(0) as i32,
+                    board: String::new(),
+                }
+            }
+        })
+    }
+
+    fn write_input_peer(&self, w: &mut Writer, p: &Peer) {
+        match p {
+            Peer::User { id, .. } if *id == self.my_id() => {
+                w.u32(INPUT_PEER_SELF);
+            }
+            Peer::User { id, hash } => {
+                w.u32(INPUT_PEER_USER).i32(*id as i32).i64(*hash);
+            }
+            Peer::Chat { id } => {
+                w.u32(INPUT_PEER_CHAT).i32(*id as i32);
+            }
+            Peer::Channel { id, hash, ty, board } => {
+                // Lotus thêm type:int board:string tab:int vào inputPeerChannel
+                w.u32(INPUT_PEER_CHANNEL).i32(*id as i32).i64(*hash).i32(*ty).string(board).i32(0);
+            }
+        }
+    }
+
+    // ---- tin nhắn → JSON của GUI ----
+
+    fn conv_of_message(&self, m: &Value) -> Option<(String, bool)> {
+        let to = &m["to_id"];
+        let out = m["out"].as_bool().unwrap_or(false);
+        Some(match to["_"].as_str()? {
+            "peerUser" => {
+                let other = if out { i64v(&to["user_id"]) } else { m.get("from_id").map(i64v).unwrap_or(i64v(&to["user_id"])) };
+                (other.to_string(), false)
+            }
+            "peerChat" => (format!("-{}", i64v(&to["chat_id"])), true),
+            "peerChannel" => (format!("-100{}", i64v(&to["channel_id"])), true),
+            _ => return None,
+        })
+    }
+
+    fn message_json(&self, m: &Value) -> Option<Value> {
+        let (conv, group) = self.conv_of_message(m)?;
+        let out = m["out"].as_bool().unwrap_or(false);
+        let from = if out {
+            self.my_id()
+        } else {
+            m.get("from_id").map(i64v).filter(|&x| x != 0).unwrap_or_else(|| conv.parse().unwrap_or(0))
+        };
+        let (ty, content) = match m["_"].as_str()? {
+            "message" => media_content(&m["media"], m["message"].as_str().unwrap_or(""), i64v(&m["id"]), &m["grouped_id"]),
+            "messageService" => self.service_content(&m["action"], from, &conv),
+            _ => return None,
+        };
+        let id = i64v(&m["id"]);
+        let ids = id.to_string();
+        // Nhớ tóm tắt để tin trả lời sau này dựng được khối trích dẫn.
+        self.cache.lock().unwrap().msg_summary.insert(format!("{conv}:{id}"), (summary_of(&ty, &content), from));
+        let mut o = json!({
+            "convId": conv, "threadType": if group { 1 } else { 0 },
+            "msgId": ids, "cliMsgId": ids, "fromId": from.to_string(),
+            "type": ty, "content": content, "ts": i64v(&m["date"]) * 1000,
+            "name": self.user_name(from), "avatar": self.user_avatar(from),
+            "reactions": self.reactions_json(&m["extend"]["reactions"]),
+        });
+        let mentions = mentions_json(m["message"].as_str().unwrap_or(""), &m["entities"]);
+        if !mentions.is_empty() {
+            o["mentions"] = json!(mentions);
+        }
+        // Trả lời tin khác → khối trích dẫn theo định dạng GUI (globalMsgId/cliMsgId/msg/ownerId).
+        let reply = i64v(&m["reply_to_msg_id"]);
+        if reply > 0 {
+            let (msg, owner) = self
+                .cache
+                .lock()
+                .unwrap()
+                .msg_summary
+                .get(&format!("{conv}:{reply}"))
+                .cloned()
+                .unwrap_or_else(|| ("Tin nhắn".into(), 0));
+            o["quote"] = json!({
+                "globalMsgId": reply.to_string(), "cliMsgId": reply.to_string(), "msg": msg,
+                "ownerId": owner.to_string(), "fromD": if owner != 0 { self.user_name(owner) } else { String::new() },
+            });
+        }
+        // Tin chuyển tiếp → ghi nguồn (GUI hiện như dòng phụ dưới tên người gửi nếu hỗ trợ).
+        if m["fwd_from"].is_object() {
+            let fwd = &m["fwd_from"];
+            let name = fwd["from_name"]
+                .as_str()
+                .map(str::to_string)
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| self.user_name(i64v(&fwd["from_id"])));
+            o["forwardFrom"] = json!(name);
+        }
+        if i64v(&m["edit_date"]) > 0 {
+            o["edited"] = json!(true);
+        }
+        Some(o)
+    }
+
+    /// `messageReactions` → danh sách cảm xúc theo định dạng GUI ({icon, count, mine, users, names}).
+    /// `icon` dùng mã cảm xúc Zalo khi có tương đương (GUI vẽ + bật/tắt theo mã), không thì emoji.
+    fn reactions_json(&self, r: &Value) -> Value {
+        let my = self.my_id();
+        let recent = r["recent_reactions"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let out: Vec<Value> = r["results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|rc| {
+                let kind = rc["reaction"]["_"].as_str()?;
+                let icon = reaction_code(kind);
+                let mut users: Vec<i64> = recent
+                    .iter()
+                    .filter(|p| p["reaction"]["_"].as_str() == Some(kind))
+                    .map(|p| i64v(&p["peer_id"]["user_id"]))
+                    .filter(|&u| u != 0)
+                    .collect();
+                let mine = rc["chosen"].as_bool().unwrap_or(false) || users.contains(&my);
+                users.retain(|&u| u != my);
+                if mine {
+                    users.insert(0, my);
+                }
+                let names: Vec<String> =
+                    users.iter().map(|&u| if u == my { "Bạn".to_string() } else { self.user_name(u) }).collect();
+                Some(json!({
+                    "icon": icon, "count": rc["count"].as_i64().unwrap_or(1).max(1), "mine": mine,
+                    "users": users.iter().map(|u| u.to_string()).collect::<Vec<_>>(), "names": names,
+                }))
+            })
+            .collect();
+        json!(out)
+    }
+
+    /// Danh bạ (contacts.getContacts) → [{userId, displayName, avatar, phone}].
+    fn contacts(&self) -> Result<Value, RpcError> {
+        let mut w = Writer::new(0xa630f6fb);
+        w.i32(0).i32(0).i32(0).i32(1000);
+        let res = self.call(&w.0)?;
+        self.ingest(&res);
+        let list: Vec<Value> = res["contacts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| i64v(&c["user_id"]))
+            .filter(|&id| id != 0 && id != self.my_id())
+            .map(|id| {
+                let p = self.profile(id);
+                json!({ "userId": p["userId"], "displayName": p["displayName"], "avatar": p["avatar"], "phone": p["phoneNumber"] })
+            })
+            .collect();
+        Ok(json!({ "contacts": list }))
+    }
+
+    fn chat_id_of(conv: &str) -> Result<i32, RpcError> {
+        match parse_conv(conv) {
+            Some(ConvRef::Chat(id)) => Ok(id as i32),
+            _ => Err(RpcError { code: 400, message: "chỉ hỗ trợ nhóm thường / convo".into() }),
+        }
+    }
+
+    /// Thêm thành viên (messages.addChatUser, từng người).
+    fn add_chat_users(&self, conv: &str, users: &[i64]) -> Result<Value, RpcError> {
+        let chat = Self::chat_id_of(conv)?;
+        let mut errors = Vec::new();
+        for &uid in users {
+            let hash = self.cache.lock().unwrap().users.get(&uid).map(|u| i64v(&u["access_hash"])).unwrap_or(0);
+            let mut w = Writer::new(0xf9a0aa09);
+            w.i32(chat).u32(0xd8292816).i32(uid as i32).i64(hash).i32(100);
+            match self.call(&w.0) {
+                Ok(res) => self.on_update(&res),
+                Err(e) => errors.push(format!("{}: {}", self.user_name(uid), e.message)),
+            }
+        }
+        if errors.len() == users.len() && !users.is_empty() {
+            return Err(RpcError { code: 400, message: errors.join("; ") });
+        }
+        Ok(json!({ "ok": true, "errors": errors }))
+    }
+
+    /// Đổi tên nhóm / convo (messages.editChatTitle).
+    fn edit_chat_title(&self, conv: &str, title: &str) -> Result<Value, RpcError> {
+        let chat = Self::chat_id_of(conv)?;
+        let mut w = Writer::new(0xdc452855);
+        w.i32(chat).string(title);
+        let res = self.call(&w.0)?;
+        if let Some(ch) = self.cache.lock().unwrap().chats.get_mut(&(chat as i64)) {
+            ch["title"] = json!(title);
+        }
+        self.on_update(&res);
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Ghim / bỏ ghim hội thoại trên Lotus (messages.toggleDialogPin) — đồng bộ với app Lotus.
+    fn toggle_pin(&self, conv: &str, pin: bool) -> Result<Value, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let mut w = Writer::new(0xa731e257);
+        w.i32(if pin { 1 } else { 0 }).u32(0xfcaafeb7);
+        self.write_input_peer(&mut w, &peer);
+        self.call(&w.0)?;
+        let mut c = self.cache.lock().unwrap();
+        c.pinned.retain(|x| x != conv);
+        if pin {
+            c.pinned.insert(0, conv.to_string());
+        }
+        c.conv_at = 0;
+        Ok(json!({ "ok": true }))
+    }
+
+    // ---- Kho bảo mật (messages.*SecureFolderPassword / *AchivedSecureDialog) ----
+    //
+    // Máy chủ Lotus trả NGUYÊN mã khóa 6 số (secureFolderPassword.password) cho máy khách tự so — app
+    // Lotus làm vậy, Locord cũng thế. Danh sách hội thoại trong kho: getAchivedSecureDialogsWithOffset.
+
+    /// Mã khóa hiện tại (None = chưa đặt).
+    fn vault_password(&self) -> Result<Option<String>, RpcError> {
+        let res = self.call_retry(&Writer::new(0xd05df620).0)?;
+        Ok(res["password"].as_str().filter(|p| !p.is_empty() && res["_"] == "secureFolderPassword").map(str::to_string))
+    }
+
+    /// Hội thoại trong kho (messages.peerDialogs) — cập nhật tập ẩn.
+    fn vault_dialogs(&self) -> Result<Value, RpcError> {
+        let mut w = Writer::new(0xf2d055a7);
+        w.i32(0).i32(0).i32(100);
+        let res = self.call_retry(&w.0)?;
+        self.ingest(&res);
+        let ids: HashSet<String> =
+            res["dialogs"].as_array().into_iter().flatten().filter_map(|d| conv_of_peer(&d["peer"])).collect();
+        self.cache.lock().unwrap().vault_hidden = ids;
+        self.fill_missing_senders(&res);
+        Ok(res)
+    }
+
+    /// So mã nhập với mã của Lotus; 5 lần sai → khoá 5 phút (giới hạn của Locord, giống thông báo Lotus).
+    fn vault_check(&self, pin: &str) -> Result<(), (&'static str, Value)> {
+        let now = now_ms();
+        {
+            let c = self.cache.lock().unwrap();
+            if c.vault_locked_until > now {
+                return Err(("429 Too Many Requests", json!({ "error": "Bạn đã nhập sai quá nhiều. Vui lòng thử lại sau", "lockedUntil": c.vault_locked_until })));
+            }
+        }
+        let real = self.vault_password().map_err(|e| ("502 Bad Gateway", json!({ "error": e.message })))?;
+        let Some(real) = real else {
+            return Err(("409 Conflict", json!({ "error": "Chưa đặt mã khóa kho bảo mật." })));
+        };
+        let mut c = self.cache.lock().unwrap();
+        if pin == real {
+            c.vault_fails = 0;
+            return Ok(());
+        }
+        c.vault_fails += 1;
+        if c.vault_fails >= 5 {
+            c.vault_fails = 0;
+            c.vault_locked_until = now + 5 * 60_000;
+            return Err(("429 Too Many Requests", json!({ "error": "Bạn đã nhập sai quá nhiều. Vui lòng thử lại sau", "lockedUntil": c.vault_locked_until })));
+        }
+        Err(("403 Forbidden", json!({ "error": format!("Sai mã bảo vệ (còn {} lần thử).", 5 - c.vault_fails) })))
+    }
+
+    fn secure_folder(&self, method: &str, rest: &[&str], req: &Request) -> (&'static str, Value) {
+        let b = &req.body;
+        let pin_ok = |p: &str| p.len() == 6 && p.chars().all(|c| c.is_ascii_digit());
+        let bad_pin = ("400 Bad Request", json!({ "error": "Mật khẩu gồm 6 số, không nhận chữ hoặc ký tự đặc biệt." }));
+        let rpc_err = |e: RpcError| ("502 Bad Gateway", json!({ "error": e.message }));
+        let changed = || self.broadcast("secure_folder_changed", &json!({}));
+        match (method, rest) {
+            ("GET", ["secure-folder"]) => {
+                let has = match self.vault_password() {
+                    Ok(p) => p.is_some(),
+                    Err(e) => return rpc_err(e),
+                };
+                if let Err(e) = self.vault_dialogs() {
+                    eprintln!("lotus: getAchivedSecureDialogs lỗi: {e}");
+                }
+                let c = self.cache.lock().unwrap();
+                ("200 OK", json!({
+                    "hasPassword": has, "hiddenIds": c.vault_hidden.iter().collect::<Vec<_>>(),
+                    "lockedUntil": c.vault_locked_until.max(0), "pinLength": 6,
+                }))
+            }
+            ("POST", ["secure-folder", "unlock"]) => {
+                if let Err(e) = self.vault_check(s(b, "password")) {
+                    return e;
+                }
+                let res = match self.vault_dialogs() {
+                    Ok(v) => v,
+                    Err(e) => return rpc_err(e),
+                };
+
+                let msgs = res["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let mut list: Vec<Value> = res["dialogs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| conv_of_peer(&d["peer"]).map(|conv| self.dialog_json(&conv, d, msgs)))
+                    .collect();
+                list.sort_by_key(|c| -c["ts"].as_i64().unwrap_or(0));
+                let now = now_ms();
+                let token: String = super::crypto::random_bytes(24).iter().map(|x| format!("{x:02x}")).collect();
+                let mut c = self.cache.lock().unwrap();
+                c.vault_tokens.retain(|t| t.1 > now);
+                c.vault_tokens.push((token.clone(), now + 15 * 60_000));
+                ("200 OK", json!({ "token": token, "expiresAt": now + 15 * 60_000, "conversations": list }))
+            }
+            ("POST", ["secure-folder", "lock"]) => {
+                let token = req.vault_token.clone();
+                self.cache.lock().unwrap().vault_tokens.retain(|t| t.0 != token);
+                ("200 OK", json!({ "ok": true }))
+            }
+            ("POST", ["secure-folder", "hide"]) => {
+                let conv = s(b, "threadId");
+                let hide = b["hide"].as_bool().unwrap_or(true);
+                if !hide {
+                    let now = now_ms();
+                    let open = self.cache.lock().unwrap().vault_tokens.iter().any(|t| t.0 == req.vault_token && t.1 > now);
+                    if !open {
+                        return ("403 Forbidden", json!({ "error": "Cần mở khóa kho bảo mật trước." }));
+                    }
+                }
+                let Some(peer) = self.peer(conv) else { return ("404 Not Found", json!({ "error": "Không tìm thấy hội thoại." })) };
+                let mut w = Writer::new(0x51809a1e);
+                w.i32(if hide { 1 } else { 0 });
+                self.write_input_peer(&mut w, &peer);
+                match self.call(&w.0) {
+                    Ok(res) => {
+                        self.on_update(&res);
+                        let mut c = self.cache.lock().unwrap();
+                        if hide {
+                            c.vault_hidden.insert(conv.to_string());
+                        } else {
+                            c.vault_hidden.remove(conv);
+                        }
+                        drop(c);
+                        changed();
+                        ("200 OK", json!({ "ok": true }))
+                    }
+                    Err(e) => rpc_err(e),
+                }
+            }
+            ("POST", ["secure-folder", "password"]) => {
+                let pin = s(b, "password");
+                if !pin_ok(pin) {
+                    return bad_pin;
+                }
+                let mut w = Writer::new(0xe2bac7e6);
+                w.string(pin);
+                match self.call(&w.0) {
+                    Ok(_) => {
+                        changed();
+                        ("200 OK", json!({ "ok": true }))
+                    }
+                    Err(e) => rpc_err(e),
+                }
+            }
+            ("POST", ["secure-folder", "password", "change"]) => {
+                let pin = s(b, "password");
+                if !pin_ok(pin) {
+                    return bad_pin;
+                }
+                if let Err(e) = self.vault_check(s(b, "current")) {
+                    return e;
+                }
+                let mut w = Writer::new(0x11c9c680);
+                w.string(pin);
+                match self.call(&w.0) {
+                    Ok(_) => {
+                        self.cache.lock().unwrap().vault_tokens.clear();
+                        changed();
+                        ("200 OK", json!({ "ok": true }))
+                    }
+                    Err(e) => rpc_err(e),
+                }
+            }
+            ("POST", ["secure-folder", "password", "delete"]) => {
+                if let Err(e) = self.vault_check(s(b, "current")) {
+                    return e;
+                }
+                match self.call(&Writer::new(0x6bbfbacf).0) {
+                    Ok(_) => {
+                        self.cache.lock().unwrap().vault_tokens.clear();
+                        changed();
+                        ("200 OK", json!({ "ok": true }))
+                    }
+                    Err(e) => rpc_err(e),
+                }
+            }
+            // Đặt lại mã qua OTP: Lotus xác minh bằng mã SMS của luồng đăng nhập số điện thoại — Locord
+            // đăng nhập bằng QR nên chưa làm luồng này.
+            ("POST", ["secure-folder", "otp"]) | ("POST", ["secure-folder", "password", "reset"]) => (
+                "501 Not Implemented",
+                json!({ "error": "Đặt lại mã khóa qua OTP hãy làm trên app Lotus Chat (Quên mật khẩu)." }),
+            ),
+            _ => ("404 Not Found", json!({ "error": "Không có endpoint này." })),
+        }
+    }
+
+    // ---- Nhắc hẹn qua Lota (trợ lý nhắc lịch của Lotus) ----
+    //
+    // Lotus không có API nhắc hẹn như Zalo: người dùng nhắn bot "Lota - Trợ lý nhắc lịch" bằng câu thường
+    // ("tạo lịch hẹn mới, nội dung là "…", nhắc hẹn lúc 12:00 ngày 17/12/2026, không lặp lại") và bot trả lời
+    // xác nhận ("Đã lưu lịch hẹn …"). Locord gửi đúng câu đó, chờ câu trả lời, rồi lưu bản sao vào
+    // ~/.config/Locord/lotus-reminders.json để Lịch / Hộp thư đến hiển thị.
+
+    /// Id bot Lota: tìm trong danh bạ / hội thoại đã nạp theo tên, không thấy → id đã biết.
+    fn lota_id(&self) -> i64 {
+        const LOTA_KNOWN_ID: i64 = 4974451;
+        let c = self.cache.lock().unwrap();
+        c.users
+            .iter()
+            .find(|(_, u)| u["bot"] == true && u["first_name"].as_str().is_some_and(|n| n.starts_with("Lota")))
+            .or_else(|| c.users.iter().find(|(_, u)| u["first_name"].as_str().is_some_and(|n| n.starts_with("Lota - "))))
+            .map(|(id, _)| *id)
+            .unwrap_or(LOTA_KNOWN_ID)
+    }
+
+    /// Gửi `text` cho Lota, chờ tin trả lời đầu tiên của bot (tối đa 30 giây).
+    fn ask_lota(&self, text: &str) -> Result<String, RpcError> {
+        let _one = self.lota_flight.lock().unwrap();
+        let lota = self.lota_id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.lota_wait.lock().unwrap() = Some((lota, tx));
+        if let Err(e) = self.send_text(&lota.to_string(), text, 0) {
+            *self.lota_wait.lock().unwrap() = None;
+            return Err(e);
+        }
+        let reply = rx.recv_timeout(Duration::from_secs(30));
+        *self.lota_wait.lock().unwrap() = None;
+        reply.map_err(|_| RpcError { code: 504, message: "Lota (trợ lý nhắc lịch) chưa trả lời — thử lại sau".into() })
+    }
+
+    fn reminder_action(&self, method: &str, b: &Value) -> (&'static str, Value) {
+        let title = s(b, "title").trim().to_string();
+        let start = b["startTime"].as_i64().unwrap_or(0);
+        let repeat = b["repeat"].as_i64().unwrap_or(0);
+        let mut list = load_reminders();
+        let err = |status: &'static str, msg: String| (status, json!({ "error": msg }));
+        match method {
+            "POST" => {
+                if title.is_empty() || start <= 0 {
+                    return err("400 Bad Request", "Cần nội dung và thời điểm nhắc hẹn.".into());
+                }
+                let text = format!("tạo lịch hẹn mới, nội dung là \"{title}\", {}", reminder_when(start, repeat));
+                let reply = match self.ask_lota(&text) {
+                    Ok(r) => r,
+                    Err(e) => return err("504 Gateway Timeout", e.message),
+                };
+                if !lota_confirmed(&reply, &["đã lưu", "đã tạo", "đã đặt"]) {
+                    return err("400 Bad Request", format!("Lota: {reply}"));
+                }
+                let lota = self.lota_id();
+                let id = now_ms().to_string();
+                list.push(json!({
+                    "reminderId": id, "threadId": lota.to_string(), "type": "user", "title": title,
+                    "emoji": b["emoji"].as_str().unwrap_or("⏰"), "creatorId": self.my_id().to_string(),
+                    "threadName": self.user_name(lota), "startTime": start, "repeat": repeat,
+                }));
+                save_reminders(&list);
+                ("200 OK", json!({ "ok": true, "data": { "reminderId": id }, "lotaReply": reply }))
+            }
+            "PUT" => {
+                let id = s(b, "topicId");
+                let Some(ix) = list.iter().position(|r| r["reminderId"] == id) else {
+                    return err("404 Not Found", "Không tìm thấy nhắc hẹn.".into());
+                };
+                let old = list[ix].clone();
+                let old_title = old["title"].as_str().unwrap_or("");
+                let text = format!(
+                    "sửa lịch hẹn \"{old_title}\" ({}) thành: nội dung là \"{title}\", {}",
+                    reminder_when(old["startTime"].as_i64().unwrap_or(0), old["repeat"].as_i64().unwrap_or(0)),
+                    reminder_when(start, repeat)
+                );
+                let reply = match self.ask_lota(&text) {
+                    Ok(r) => r,
+                    Err(e) => return err("504 Gateway Timeout", e.message),
+                };
+                if !lota_confirmed(&reply, &["đã lưu", "đã cập nhật", "đã sửa", "đã đổi", "đã thay đổi"]) {
+                    return err("400 Bad Request", format!("Lota: {reply}"));
+                }
+                list[ix]["title"] = json!(title);
+                list[ix]["startTime"] = json!(start);
+                list[ix]["repeat"] = json!(repeat);
+                save_reminders(&list);
+                ("200 OK", json!({ "ok": true, "lotaReply": reply }))
+            }
+            _ => {
+                let id = s(b, "reminderId");
+                let Some(ix) = list.iter().position(|r| r["reminderId"] == id) else {
+                    return err("404 Not Found", "Không tìm thấy nhắc hẹn.".into());
+                };
+                let r = list[ix].clone();
+                let text = format!(
+                    "huỷ lịch hẹn \"{}\" ({})",
+                    r["title"].as_str().unwrap_or(""),
+                    reminder_when(r["startTime"].as_i64().unwrap_or(0), r["repeat"].as_i64().unwrap_or(0))
+                );
+                let reply = match self.ask_lota(&text) {
+                    Ok(r) => r,
+                    Err(e) => return err("504 Gateway Timeout", e.message),
+                };
+                if !lota_confirmed(&reply, &["đã huỷ", "đã hủy", "đã xoá", "đã xóa"]) {
+                    return err("400 Bad Request", format!("Lota: {reply}"));
+                }
+                list.remove(ix);
+                save_reminders(&list);
+                ("200 OK", json!({ "ok": true, "lotaReply": reply }))
+            }
+        }
+    }
+
+    /// Bày tỏ / gỡ cảm xúc (messages.sendReaction). `code` = mã cảm xúc GUI gửi lên (mã Zalo).
+    fn send_reaction(&self, conv: &str, msg_id: i64, code: Option<&str>) -> Result<Value, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let reaction = match code {
+            Some(c) => Some(reaction_id(c).ok_or_else(|| RpcError {
+                code: 400,
+                message: "Lotus Chat không có cảm xúc này (chỉ ❤️ 👍 😆 😮 😢 😡)".into(),
+            })?),
+            None => None,
+        };
+        let mut w = Writer::new(0xf378d7f3);
+        w.i32(if reaction.is_some() { 1 << 1 } else { 0 });
+        self.write_input_peer(&mut w, &peer);
+        w.i32(msg_id as i32);
+        if let Some(id) = reaction {
+            w.u32(id);
+        }
+        let res = self.call(&w.0)?;
+        self.on_update(&res);
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Tin hệ thống (vào/rời nhóm, đổi tên, cuộc gọi…) → ("service", chuỗi có tên người) hoặc ("call", {...}).
+    fn service_content(&self, a: &Value, from: i64, conv: &str) -> (String, Value) {
+        let my = self.my_id();
+        let who = |id: i64| if id == my { "Bạn".to_string() } else { self.user_name(id) };
+        let actor = who(from);
+        let place = if self.is_convo(conv) { "convo" } else { "nhóm" };
+        let text = match a["_"].as_str().unwrap_or("") {
+            "messageActionPhoneCall" => {
+                let duration = a["duration"].as_i64().unwrap_or(0);
+                return (
+                    "call".into(),
+                    json!({
+                        "video": a["video"].as_bool().unwrap_or(false),
+                        "duration": duration,
+                        "outgoing": from == self.my_id(),
+                        "missed": duration <= 0,
+                    }),
+                );
+            }
+            "messageActionChatCreate" => format!("{actor} đã tạo nhóm “{}”", a["title"].as_str().unwrap_or("")),
+            "messageActionChatEditTitle" => format!("{actor} đã đổi tên nhóm thành “{}”", a["title"].as_str().unwrap_or("")),
+            "messageActionChatEditPhoto" => {
+                let p = &a["photo"];
+                let photo = p["link_cdn"].as_str().or(p["thumb_cdn"].as_str()).map(str::to_string).unwrap_or_else(|| photo_url(p));
+                let text = format!("{actor} đã thay đổi ảnh nhóm «{}»", self.conv_name(conv));
+                return ("service".into(), json!({ "text": text, "photo": photo }));
+            }
+            // Mở đầu một Convo: thẻ "Chủ đề thảo luận" + các nút (thêm người / link mời / đặt tên / ảnh).
+            "messageActionConvoTitle" => {
+                // Lotus ghi tên thật ở thẻ này (kể cả khi chính mình tạo), không dùng "Bạn".
+                let creator = self.user_name(match i64v(&a["creator_user_id"]) {
+                    0 => from,
+                    id => id,
+                });
+                return (
+                    "service".into(),
+                    json!({ "text": format!("{creator} đã tạo convo mới"), "convoCard": true,
+                            "inviteLink": a["invite_link"].as_str().unwrap_or("") }),
+                );
+            }
+            // Nhóm tạo nhanh: thẻ "Bạn đã tạo nhóm…" + nút Thêm người / Sao chép link mời (như Lotus).
+            "messageActionQuickChatCreate" => {
+                return (
+                    "service".into(),
+                    json!({ "text": format!("{actor} đã tạo nhóm. Mời các liên hệ trên Lotus Chat hoặc chia sẻ liên kết"),
+                            "groupCard": true, "inviteLink": a["link"].as_str().unwrap_or("") }),
+                );
+            }
+            "messageActionConvoCreate" => format!("{actor} đã tạo convo mới"),
+            "messageActionConvoJoined" => format!("{actor} tham gia nhóm thông qua liên kết mời"),
+            "messageActionConvoEditTitle" => format!("{actor} đã đổi tên convo thành “{}”", a["title"].as_str().unwrap_or("")),
+            "messageActionChatDeletePhoto" => format!("{actor} đã xoá ảnh nhóm"),
+            "messageActionChatAddUser" => {
+                let users: Vec<i64> = a["users"].as_array().map(|v| v.iter().map(i64v).collect()).unwrap_or_default();
+                if users == [from] {
+                    format!("{actor} đã tham gia nhóm")
+                } else {
+                    let names: Vec<String> = users.iter().map(|&u| who(u)).collect();
+                    format!("{actor} đã thêm {} vào {place}", names.join(", "))
+                }
+            }
+            "messageActionChatDeleteUser" => {
+                let uid = i64v(&a["user_id"]);
+                if uid == from { format!("{actor} đã rời nhóm") } else { format!("{actor} đã xoá {} khỏi nhóm", who(uid)) }
+            }
+            "messageActionChatJoinedByLink" => format!("{actor} tham gia nhóm thông qua liên kết mời"),
+            "messageActionPrivateChatJoinedV2" | "messageActionPrivateChatJoined" => {
+                let uid = i64v(&a["user_id"]);
+                let inviter = i64v(&a["inviter_id"]);
+                match (uid, inviter) {
+                    (u, i) if u != 0 && i != 0 && u != i => format!("{} đã thêm {} vào nhóm", who(i), who(u)),
+                    (u, _) if u != 0 => format!("{} đã tham gia nhóm", who(u)),
+                    _ => format!("{actor} đã tham gia nhóm"),
+                }
+            }
+            "messageActionContactSignUp" => format!("{actor} vừa tham gia Lotus Chat"),
+            "messageActionPinMessage" => format!("{actor} đã ghim một tin nhắn"),
+            "messageActionHistoryClear" => "Lịch sử trò chuyện đã được xoá".into(),
+            "messageActionChatMigrateTo" | "messageActionChannelMigrateFrom" => "Nhóm đã được nâng cấp".into(),
+            "messageActionScreenshotTaken" => format!("{actor} đã chụp màn hình"),
+            other => format!("{actor}: {}", other.trim_start_matches("messageAction")),
+        };
+        ("service".into(), json!(text))
+    }
+
+    fn broadcast(&self, event: &str, data: &Value) {
+        let frame = format!("event: {event}\ndata: {data}\n\n");
+        self.subscribers.lock().unwrap().retain(|tx| tx.send(frame.clone()).is_ok());
+    }
+
+    // ---- updates từ máy chủ ----
+
+    fn spawn_update_loop(&self, rx: Receiver<Value>) {
+        let this = self.this.clone();
+        std::thread::spawn(move || {
+            for v in rx {
+                let Some(lotus) = this.upgrade() else { return };
+                lotus.on_update(&v);
+            }
+        });
+    }
+
+    fn on_update(&self, v: &Value) {
+        if self.login_diag.load(Ordering::Relaxed) {
+            eprintln!("lotus: [đăng nhập] máy chủ đẩy: {}", update_names(v));
+        }
+        let my = self.my_id();
+        match v["_"].as_str().unwrap_or("") {
+            "updates" | "updatesCombined" => {
+                self.ingest(v);
+                for u in v["updates"].as_array().into_iter().flatten() {
+                    self.on_single_update(u);
+                }
+            }
+            "updateShort" => self.on_single_update(&v["update"]),
+            "updateShortMessage" => {
+                let out = v["out"].as_bool().unwrap_or(false);
+                let uid = i64v(&v["user_id"]);
+                let m = json!({
+                    "_": "message", "out": out, "id": v["id"], "date": v["date"], "message": v["message"],
+                    "from_id": if out { my } else { uid },
+                    "to_id": { "_": "peerUser", "user_id": if out { uid } else { my } },
+                    "reply_to_msg_id": v["reply_to_msg_id"], "fwd_from": v["fwd_from"], "entities": v["entities"],
+                });
+                self.emit_message(&m);
+            }
+            "updateShortChatMessage" => {
+                let m = json!({
+                    "_": "message", "out": v["out"], "id": v["id"], "date": v["date"], "message": v["message"],
+                    "from_id": v["from_id"], "to_id": { "_": "peerChat", "chat_id": v["chat_id"] },
+                    "reply_to_msg_id": v["reply_to_msg_id"], "fwd_from": v["fwd_from"], "entities": v["entities"],
+                });
+                self.emit_message(&m);
+            }
+            _ => self.on_single_update(v),
+        }
+    }
+
+    fn on_single_update(&self, u: &Value) {
+        match u["_"].as_str().unwrap_or("") {
+            "updateNewMessage" | "updateNewChannelMessage" => self.emit_message(&u["message"]),
+            // Ghim / bỏ ghim / đổi thứ tự từ thiết bị khác → cập nhật tập ghim + báo GUI tải lại.
+            "updateDialogPinned" => {
+                let Some(conv) = conv_of_peer(&u["peer"]["peer"]).or_else(|| conv_of_peer(&u["peer"])) else { return };
+                {
+                    let mut c = self.cache.lock().unwrap();
+                    c.pinned.retain(|x| x != &conv);
+                    if u["pinned"] == true {
+                        c.pinned.insert(0, conv);
+                    }
+                }
+                self.broadcast("pin_changed", &json!({}));
+            }
+            "updatePinnedDialogs" => {
+                if let Some(order) = u["order"].as_array() {
+                    let list: Vec<String> =
+                        order.iter().filter_map(|p| conv_of_peer(&p["peer"]).or_else(|| conv_of_peer(p))).collect();
+                    self.cache.lock().unwrap().pinned = list;
+                }
+                self.broadcast("pin_changed", &json!({}));
+            }
+            "updateSecureFolderPassword"
+            | "updateChangeSecureFolderPassword"
+            | "updateDeleteSecureFolderPassword"
+            | "updateResetSecureFolderPassword"
+            | "updateSecretArchive" => self.broadcast("secure_folder_changed", &json!({})),
+            "updateAchivedSecureDialog" => {
+                if let Some(conv) = conv_of_peer(&u["peer"]) {
+                    let mut c = self.cache.lock().unwrap();
+                    if u["achive_secure_dialog"] == true {
+                        c.vault_hidden.insert(conv);
+                    } else {
+                        c.vault_hidden.remove(&conv);
+                    }
+                }
+                self.broadcast("secure_folder_changed", &json!({}));
+            }
+            "updateMessageReactions" => {
+                let Some(conv) = conv_of_peer(&u["peer"]) else { return };
+                let id = i64v(&u["msg_id"]).to_string();
+                let reactions = self.reactions_json(&u["reactions"]);
+                self.broadcast("reaction", &json!({ "convId": conv, "msgId": id, "cliMsgId": id, "reactions": reactions }));
+            }
+            "updateLoginToken" => {
+                let (lock, cv) = &*self.login_signal;
+                *lock.lock().unwrap() += 1;
+                cv.notify_all();
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_message(&self, m: &Value) {
+        if let Some(j) = self.message_json(m) {
+            // Đang chờ Lota trả lời yêu cầu nhắc lịch → chuyển tin đầu tiên của bot cho bên chờ.
+            {
+                let mut w = self.lota_wait.lock().unwrap();
+                if let Some((lota, tx)) = w.as_ref() {
+                    if j["fromId"].as_str() == Some(lota.to_string().as_str()) {
+                        let text = j["content"].as_str().map(str::to_string).unwrap_or_default();
+                        let _ = tx.send(text);
+                        *w = None;
+                    }
+                }
+            }
+            // Tin mới → kết quả lọc ảnh / file / link đã nhớ của hội thoại này không còn đúng.
+            if let Some(conv) = j["convId"].as_str() {
+                let prefix = format!("{conv}:");
+                let mut c = self.cache.lock().unwrap();
+                c.search_cache.retain(|k, _| !k.starts_with(&prefix));
+                c.conv_at = 0; // danh sách hội thoại đổi (tin mới / hội thoại mới) → lượt sau lấy lại
+            }
+            self.broadcast("message", &j);
+        }
+    }
+
+    // ---- đăng nhập QR ----
+
+    fn qr_login(&self, stream: &TcpStream) {
+        let send = |event: &str, data: Value| (&*stream).write_all(format!("event: {event}\ndata: {data}\n\n").as_bytes()).is_ok();
+        if self.logged_in() {
+            send("success", json!({ "sessionId": "lotus" }));
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let mut last_url = String::new();
+        self.login_diag.store(true, Ordering::Relaxed);
+        let mut last_kind = String::new();
+        while Instant::now() < deadline {
+            let mut w = Writer::new(0xb1b41517);
+            w.i32(API_ID).string(API_HASH).vec_i32(&[]); // except_ids: Vector<int>
+            let res = match self.call(&w.0) {
+                Ok(v) => v,
+                Err(e) if e.message == "SESSION_PASSWORD_NEEDED" => {
+                    send("error", json!({ "message": "Tài khoản bật mật khẩu hai lớp — Locord chưa hỗ trợ bước này." }));
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("lotus: [đăng nhập] auth.exportLoginToken lỗi: {e}");
+                    send("error", json!({ "message": format!("Lotus: {e}") }));
+                    return;
+                }
+            };
+            let kind = res["_"].as_str().unwrap_or("").to_string();
+            if kind != last_kind {
+                eprintln!("lotus: [đăng nhập] auth.exportLoginToken → {kind}");
+                last_kind = kind;
+            }
+            match res["_"].as_str().unwrap_or("") {
+                "auth.loginToken" => {
+                    let token = res["token"].as_str().unwrap_or("").as_bytes().to_vec();
+                    let url = format!("kt://login?token={}", b64url(&token));
+                    if url != last_url {
+                        if !send("qrcode", json!({ "qrCode": url })) {
+                            return; // GUI đã đóng màn đăng nhập
+                        }
+                        last_url = url;
+                    }
+                    // Chờ updateLoginToken (đã quét) hoặc token hết hạn (tối đa 25 giây/lượt).
+                    let (lock, cv) = &*self.login_signal;
+                    let seen = *lock.lock().unwrap();
+                    let _ = cv.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(25), |n| *n == seen);
+                    if (&*stream).write_all(b": ping\n\n").is_err() {
+                        return;
+                    }
+                }
+                "auth.loginTokenMigrateTo" => {
+                    let dc = res["dc_id"].as_i64().unwrap_or(MAIN_DC as i64) as i32;
+                    let token = res["token"].as_str().unwrap_or("").to_string();
+                    eprintln!("lotus: tài khoản ở DC {dc} → chuyển DC");
+                    if let Err(e) = self.connect(dc, None) {
+                        send("error", json!({ "message": format!("Không chuyển được sang DC {dc}: {e}") }));
+                        return;
+                    }
+                    let mut w = Writer::new(0x95ac5ce4);
+                    w.string(&token);
+                    match self.call(&w.0) {
+                        Ok(v) if v["_"] == "auth.loginTokenSuccess" => return self.finish_login(&v, &send),
+                        Ok(v) => eprintln!("lotus: importLoginToken trả {}", v["_"]),
+                        Err(e) => {
+                            send("error", json!({ "message": format!("Lotus: {e}") }));
+                            return;
+                        }
+                    }
+                }
+                "auth.loginTokenSuccess" => return self.finish_login(&res, &send),
+                other => {
+                    send("error", json!({ "message": format!("Lotus trả kiểu lạ: {other}") }));
+                    return;
+                }
+            }
+        }
+        send("error", json!({ "message": "Hết thời gian chờ quét mã QR." }));
+    }
+
+    fn finish_login(&self, res: &Value, send: &dyn Fn(&str, Value) -> bool) {
+        eprintln!("lotus: [đăng nhập] máy chủ trả: {}", redact(res));
+        let user = &res["authorization"]["user"];
+        if user["_"] == "user" {
+            self.ingest_users(std::slice::from_ref(user));
+            *self.me.lock().unwrap() = Some(user.clone());
+        }
+        // Lotus.exe: MỌI luồng đăng nhập (QR tại 0x1081b50, và 7 chỗ khác) gửi auth.chatIdCountLogin ngay
+        // sau khi nhận auth.authorization, TRƯỚC mọi RPC khác. Locord trước đây bỏ qua bước này.
+        let mut w = Writer::new(0x42f8b8c5);
+        w.bytes(&count_login_data(i64v(&user["id"])));
+        match self.call(&w.0) {
+            Ok(v) => eprintln!("lotus: [đăng nhập] auth.chatIdCountLogin → {}", redact(&v)),
+            Err(e) => eprintln!("lotus: [đăng nhập] auth.chatIdCountLogin lỗi: {e}"),
+        }
+        // Máy chủ báo thành công chưa chắc phiên đã dùng được (2026-12-02: RPC ngay sau đó bị
+        // 401 AUTH_KEY_INVALID) → gọi thử, hỏng thì báo lỗi thật cho GUI thay vì "thành công".
+        if let Err(e) = self.verify_session() {
+            eprintln!("lotus: [đăng nhập] THẤT BẠI — máy chủ nhận quét QR nhưng phiên không dùng được: {e}");
+            self.login_diag.store(false, Ordering::Relaxed);
+            *self.me.lock().unwrap() = None;
+            // Bỏ khoá hỏng để lần quét sau tạo khoá mới (khỏi phải khởi động lại server).
+            if let Some(c) = self.client.lock().unwrap().take() {
+                c.close();
+            }
+            let _ = std::fs::remove_file(session_path());
+            send(
+                "error",
+                json!({ "message": format!("Máy chủ Lotus nhận quét QR nhưng từ chối phiên ngay sau đó ({e}). Chi tiết: /tmp/locord-server.log") }),
+            );
+            return;
+        }
+        if let Ok(c) = self.client() {
+            self.save_session(&c);
+        }
+        self.start_updates();
+        self.login_diag.store(false, Ordering::Relaxed);
+        eprintln!("lotus: đăng nhập thành công — {}", self.user_name(self.my_id()));
+        send("success", json!({ "sessionId": "lotus" }));
+    }
+
+    /// Sau `auth.loginTokenSuccess`: gọi thử users.getUsers(self). Hỏng thì thử lần lượt, ghi log từng bước:
+    ///   1. gửi lại, bọc invokeWithLayer(initConnection) trên cùng kết nối;
+    ///   2. nối lại: khoá tạm MỚI, bind vào cùng khoá vĩnh viễn.
+    fn verify_session(&self) -> Result<(), RpcError> {
+        let first = match self.fetch_me() {
+            Ok(_) => return Ok(()),
+            Err(e) => e,
+        };
+        eprintln!("lotus: [đăng nhập] users.getUsers ngay sau khi quét: {first}");
+        let Some(old) = self.client.lock().unwrap().clone() else { return Err(first) };
+        old.reinit();
+        match self.fetch_me() {
+            Ok(_) => {
+                eprintln!("lotus: [đăng nhập] → dùng được sau khi gửi lại initConnection");
+                return Ok(());
+            }
+            Err(e) => eprintln!("lotus: [đăng nhập] gửi lại kèm initConnection: {e}"),
+        }
+        if let Err(e) = self.connect(old.dc, Some(old.perm_key)) {
+            eprintln!("lotus: [đăng nhập] nối lại (khoá tạm mới): {e}");
+            return Err(first);
+        }
+        match self.fetch_me() {
+            Ok(_) => {
+                eprintln!("lotus: [đăng nhập] → dùng được sau khi nối lại bằng khoá tạm mới");
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("lotus: [đăng nhập] sau khi nối lại bằng khoá tạm mới: {e}");
+                Err(first)
+            }
+        }
+    }
+
+    // ---- REST ----
+
+    /// Danh sách hội thoại. GUI hay gọi dồn (2 lượt cùng lúc khi đăng nhập, mỗi tin ở hội thoại lạ một lượt) mà
+    /// mỗi lượt đầy đủ tốn ~10 RPC (ghim + 7 trang getDialogs + Mặc kệ + Convo) → máy chủ Lotus FLOOD_WAIT, kéo
+    /// chậm mọi RPC khác (lọc ảnh / file / link của sidebar…). Nên: một lượt chạy tại một thời điểm (lượt đến
+    /// sau đợi rồi dùng kết quả vừa có), kết quả dùng lại trong 10 giây, và trong 5 phút sau lượt đầy đủ chỉ lấy
+    /// lại trang đầu getDialogs (hội thoại mới hoạt động) ghép với phần còn lại đã có.
+    fn conversations(&self) -> Result<Value, RpcError> {
+        let _flight = self.conv_flight.lock().unwrap();
+        {
+            let c = self.cache.lock().unwrap();
+            if now_ms() - c.conv_at < 10_000 {
+                if let Some(v) = &c.last_conversations {
+                    return Ok(v.clone());
+                }
+            }
+        }
+        let v = self.conversations_fetch()?;
+        self.cache.lock().unwrap().conv_at = now_ms();
+        Ok(v)
+    }
+
+    fn conversations_fetch(&self) -> Result<Value, RpcError> {
+        // Máy chủ Lotus KHÔNG trả hội thoại ghim trong messages.getDialogs (kể cả khi không đặt
+        // exclude_pinned) → phải gọi riêng messages.getPinnedDialogs(folder_id=0) như tdesktop.
+        let mut w = Writer::new(0xd6b94df2);
+        w.i32(0);
+        let pinned_res = match self.call(&w.0) {
+            Ok(v) => {
+                self.cache.lock().unwrap().pinned_raw = v.clone();
+                v
+            }
+            Err(e) if e.code == 401 => return Err(e),
+            Err(e) => {
+                eprintln!("lotus: messages.getPinnedDialogs lỗi: {e} → dùng kết quả trước");
+                self.cache.lock().unwrap().pinned_raw.clone()
+            }
+        };
+        self.ingest(&pinned_res);
+        let mut w = Writer::new(0xa0ee3b73);
+        w.i32(0).i32(0).i32(0).u32(INPUT_PEER_EMPTY).i32(100).i32(0);
+        let mut res = match self.call(&w.0) {
+            Ok(v) => v,
+            Err(e) if e.code == 401 => return Err(e),
+            Err(e) => match self.cache.lock().unwrap().last_conversations.clone() {
+                Some(v) => {
+                    eprintln!("lotus: messages.getDialogs lỗi: {e} → dùng kết quả trước");
+                    return Ok(v);
+                }
+                None => return Err(e),
+            },
+        };
+        self.ingest(&res);
+        let (full_at, main_full, side_cache) = {
+            let c = self.cache.lock().unwrap();
+            (c.full_at, c.main_full.clone(), c.side_full.clone())
+        };
+        let incremental = now_ms() - full_at < 300_000 && main_full.is_object();
+        if incremental {
+            // Trang đầu (mới hoạt động) + phần còn lại của lượt đầy đủ gần nhất.
+            let have: HashSet<String> =
+                res["dialogs"].as_array().into_iter().flatten().filter_map(|d| conv_of_peer(&d["peer"])).collect();
+            for key in ["dialogs", "messages", "chats", "users"] {
+                let old: Vec<Value> = main_full[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|d| key != "dialogs" || conv_of_peer(&d["peer"]).is_none_or(|c| !have.contains(&c)))
+                    .cloned()
+                    .collect();
+                if let Some(dst) = res[key].as_array_mut() {
+                    dst.extend(old);
+                }
+            }
+        } else {
+            self.dialogs_rest(&mut res);
+        }
+        // Tab "Mặc kệ" của Lotus = hội thoại bật Không làm phiền (messages.getDoNotDisturbDialogsWithOffset),
+        // tab "Convo" = messages.getConvoDialogsWithOffset(from_common). Cả hai KHÔNG có trong getDialogs.
+        // Nhánh phụ: lỗi thì bỏ qua, không chặn danh sách chính.
+        let side = |what: &str, w: Writer| {
+            self.call_retry(&w.0).unwrap_or_else(|e| {
+                eprintln!("lotus: {what} lỗi: {e}");
+                Value::Null
+            })
+        };
+        let (ignored_res, convo_res) = if incremental {
+            side_cache
+        } else {
+            let mut w = Writer::new(0xe254d65c);
+            w.i32(0).i32(0).i32(100);
+            let ignored_res = side("getDoNotDisturbDialogsWithOffset", w);
+            self.ingest(&ignored_res);
+            let mut w = Writer::new(0x7fc45f02);
+            w.i32(1 << 1).i32(0).i32(100).u32(super::tl::BOOL_TRUE);
+            let convo_res = side("getConvoDialogsWithOffset", w);
+            self.ingest(&convo_res);
+            let mut c = self.cache.lock().unwrap();
+            c.full_at = now_ms();
+            c.main_full = res.clone();
+            c.side_full = (ignored_res.clone(), convo_res.clone());
+            (ignored_res, convo_res)
+        };
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut pinned = Vec::new();
+        for (r, is_pinned, dnd_list) in [(&pinned_res, true, false), (&res, false, false), (&ignored_res, false, true), (&convo_res, false, false)] {
+            let msgs = r["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+            for d in r["dialogs"].as_array().into_iter().flatten() {
+                if d["_"] != "dialog" {
+                    continue;
+                }
+                let conv = match d["peer"]["_"].as_str() {
+                    // peerUserAlias: chat 1-1 qua bí danh — vẫn là người dùng đó.
+                    Some("peerUser" | "peerUserAlias") => i64v(&d["peer"]["user_id"]).to_string(),
+                    Some("peerChat") => format!("-{}", i64v(&d["peer"]["chat_id"])),
+                    Some("peerChannel") => format!("-100{}", i64v(&d["peer"]["channel_id"])),
+                    _ => continue,
+                };
+                if !seen.insert(conv.clone()) {
+                    continue;
+                }
+                // Hội thoại trong kho bảo mật: không hiện ở danh sách chính (chỉ khi mở khóa kho).
+                if d["achive_secure_dialog"] == true || self.cache.lock().unwrap().vault_hidden.contains(&conv) {
+                    continue;
+                }
+                if is_pinned || d["pinned"] == true {
+                    pinned.push(conv.clone());
+                }
+                let mut o = self.dialog_json(&conv, d, msgs);
+                o["isIgnored"] = json!(dnd_list || d["do_not_disturb"] == true);
+                o["isConvo"] = json!(self.is_convo(&conv));
+                out.push(o);
+            }
+        }
+        let v = json!({ "conversations": out });
+        let mut c = self.cache.lock().unwrap();
+        c.pinned = pinned;
+        c.last_conversations = Some(v.clone());
+        Ok(v)
+    }
+
+    /// Máy chủ trả getDialogs theo trang (≈50 hội thoại, `messages.dialogsSlice` kèm `count`) → lấy tiếp các
+    /// trang sau (offset = tin cuối của trang trước) và gộp vào `res`. Tối đa 20 trang; lỗi → giữ phần đã có.
+    fn dialogs_rest(&self, res: &mut Value) {
+        // `count` của Lotus = số hội thoại TRONG TRANG (không phải tổng) → cứ lấy tiếp tới khi trang rỗng
+        // hoặc toàn hội thoại đã có.
+        let mut seen: HashSet<String> =
+            res["dialogs"].as_array().into_iter().flatten().filter_map(|d| conv_of_peer(&d["peer"])).collect();
+        for _ in 0..20 {
+            if res["_"] != "messages.dialogsSlice" || seen.is_empty() {
+                return;
+            }
+            let Some(last) = res["dialogs"].as_array().and_then(|d| d.last()).cloned() else { return };
+            let top = i64v(&last["top_message"]);
+            let conv = conv_of_peer(&last["peer"]).unwrap_or_default();
+            let date = res["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|m| i64v(&m["id"]) == top && self.conv_of_message(m).map(|c| c.0) == Some(conv.clone()))
+                .map(|m| i64v(&m["date"]))
+                .unwrap_or(0);
+            let Some(peer) = self.peer(&conv) else { return };
+            let mut w = Writer::new(0xa0ee3b73);
+            w.i32(0).i32(date as i32).i32(top as i32);
+            self.write_input_peer(&mut w, &peer);
+            w.i32(100).i32(0);
+            let page = match self.call_retry(&w.0) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("lotus: getDialogs trang sau lỗi: {e}");
+                    return;
+                }
+            };
+            self.ingest(&page);
+            let fresh = page["dialogs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| conv_of_peer(&d["peer"]))
+                .filter(|c| seen.insert(c.clone()))
+                .count();
+            eprintln!("lotus: getDialogs trang sau: {fresh} hội thoại mới");
+            if fresh == 0 {
+                return;
+            }
+            for key in ["dialogs", "messages", "chats", "users"] {
+                if let (Some(dst), Some(src)) = (res[key].as_array_mut(), page[key].as_array()) {
+                    dst.extend(src.iter().cloned());
+                }
+            }
+        }
+    }
+
+    /// Gọi RPC; gặp FLOOD_WAIT_n (máy chủ giới hạn tần suất) → chờ n giây rồi thử lại một lần.
+    fn call_retry(&self, q: &[u8]) -> Result<Value, RpcError> {
+        match self.call(q) {
+            Err(e) if e.message.starts_with("FLOOD_WAIT_") => {
+                let secs: u64 = e.message["FLOOD_WAIT_".len()..].split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok()).unwrap_or(5);
+                eprintln!("lotus: máy chủ báo {} → chờ {}s rồi thử lại", e.message, secs.min(30) + 1);
+                std::thread::sleep(Duration::from_secs(secs.min(30) + 1));
+                self.call(q)
+            }
+            r => r,
+        }
+    }
+
+    /// Danh sách hội thoại mà máy chủ không kèm hồ sơ người gửi tin cuối (vd kho bảo mật chỉ trả user của
+    /// chính mình) → đọc 1 tin cuối của hội thoại đó (messages.getHistory trả kèm `users`) để có tên.
+    /// Tối đa 10 hội thoại mỗi lượt cho đỡ bị FLOOD_WAIT.
+    fn fill_missing_senders(&self, res: &Value) {
+        let missing: Vec<String> = res["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| {
+                let from = i64v(&m["from_id"]);
+                from != 0 && !self.cache.lock().unwrap().users.contains_key(&from)
+            })
+            .filter_map(|m| self.conv_of_message(m).map(|c| c.0))
+            .take(10)
+            .collect();
+        for conv in missing {
+            let Some(peer) = self.peer(&conv) else { continue };
+            let mut w = Writer::new(0xdcbb8260);
+            self.write_input_peer(&mut w, &peer);
+            w.i32(0).i32(0).i32(0).i32(1).i32(0).i32(0).i32(0);
+            match self.call_retry(&w.0) {
+                Ok(h) => self.ingest(&h),
+                Err(e) => eprintln!("lotus: lấy người gửi tin cuối của {conv} lỗi: {e}"),
+            }
+        }
+    }
+
+    /// Hội thoại dạng Convo (chat `convo` của Lotus — thảo luận tách từ nhóm / cuộc gọi).
+    fn is_convo(&self, conv: &str) -> bool {
+        match parse_conv(conv) {
+            Some(ConvRef::Chat(id)) => self.cache.lock().unwrap().chats.get(&id).is_some_and(|c| c["_"] == "convo"),
+            _ => false,
+        }
+    }
+
+    fn dialog_json(&self, conv: &str, d: &Value, msgs: &[Value]) -> Value {
+        let group = conv.starts_with('-');
+        let top = i64v(&d["top_message"]);
+        let last = msgs
+            .iter()
+            .find(|m| i64v(&m["id"]) == top && self.conv_of_message(m).map(|c| c.0).as_deref() == Some(conv))
+            .and_then(|m| self.message_json(m));
+        let mut o = last.unwrap_or_else(|| {
+            json!({ "convId": conv, "threadType": if group { 1 } else { 0 }, "ts": 0, "content": "", "type": "text" })
+        });
+        // Nhóm: tên người gửi tin cuối (GUI hiện "Tên: nội dung"); `name` bên dưới thành tên hội thoại.
+        if group {
+            if o["fromId"].as_str() == Some(self.my_id().to_string().as_str()) {
+                o["senderIsMe"] = json!(true);
+            } else if let Some(n) = o["name"].as_str().filter(|n| !n.is_empty()) {
+                o["senderName"] = json!(n);
+            }
+        }
+        o["name"] = json!(self.conv_name(conv));
+        o["avatar"] = json!(self.conv_avatar(conv));
+        // Nhóm riêng tư / công khai (cờ private_chat của chat / channel Lotus; Convo không có cờ này).
+        if let Some(ConvRef::Chat(id) | ConvRef::Channel(id)) = parse_conv(conv) {
+            let c = self.cache.lock().unwrap();
+            if let Some(ch) = c.chats.get(&id).filter(|ch| ch["_"] == "chat" || ch["_"] == "channel") {
+                o["groupPrivacy"] = json!(if ch["private_chat"] == true { "private" } else { "public" });
+            }
+        }
+        o["unread"] = json!(d["unread_count"].as_i64().unwrap_or(0));
+        o["lastReadTs"] = json!(0);
+        o["isOa"] = json!(false);
+        o["isStranger"] = json!(false);
+        o["messageCount"] = json!(1);
+        o
+    }
+
+    /// Lịch sử tin trước mốc `before_ts` (ms; 0 = mới nhất). Máy chủ Lotus BỎ QUA `offset_date` (trả lại
+    /// đúng trang mới nhất) → đổi mốc thời gian ra `offset_id` = id nhỏ nhất của tin có đúng mốc đó (đã ghi
+    /// lại khi trả các trang trước). Không tra được mới đành dùng offset_date.
+    fn history(&self, conv: &str, limit: i32, before_ts: i64) -> Result<Value, RpcError> {
+        let offset_id = if before_ts > 0 {
+            self.cache.lock().unwrap().id_at_ts.get(&(conv.to_string(), before_ts)).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        let date = if offset_id > 0 { 0 } else { before_ts / 1000 };
+        self.history_page(conv, limit, offset_id, date)
+    }
+
+    /// Một trang getHistory theo `offset_id` (tin có id < offset_id; 0 = mới nhất) / `offset_date` (giây).
+    fn history_page(&self, conv: &str, limit: i32, offset_id: i64, offset_date: i64) -> Result<Value, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let mut w = Writer::new(0xdcbb8260);
+        self.write_input_peer(&mut w, &peer);
+        w.i32(offset_id as i32).i32(offset_date as i32).i32(0).i32(limit.clamp(1, 100)).i32(0).i32(0).i32(0);
+        let res = self.call_retry(&w.0)?;
+        self.ingest(&res);
+        dump_raw("history", &res["messages"]);
+        let raw: Vec<Value> = res["messages"].as_array().cloned().unwrap_or_default();
+        let min_id = raw.iter().map(|m| i64v(&m["id"])).filter(|&id| id > 0).min().unwrap_or(0);
+        {
+            let mut c = self.cache.lock().unwrap();
+            for m in &raw {
+                let (ts, id) = (i64v(&m["date"]) * 1000, i64v(&m["id"]));
+                if ts > 0 && id > 0 {
+                    let e = c.id_at_ts.entry((conv.to_string(), ts)).or_insert(id);
+                    *e = (*e).min(id);
+                }
+            }
+        }
+        let msgs = self.convert_page(conv, &raw);
+        Ok(json!({ "total": msgs.len(), "messages": msgs, "minId": min_id }))
+    }
+
+    /// Chuyển một trang tin (máy chủ trả mới → cũ): ghi tóm tắt CẢ trang trước (tin được trả lời thường
+    /// cũ hơn tin trả lời), tin được trả lời nằm ngoài trang → xin riêng một lượt messages.getMessages.
+    fn convert_page(&self, conv: &str, raw: &[Value]) -> Vec<Value> {
+        for m in raw.iter().rev() {
+            let _ = self.message_json(m);
+        }
+        let missing: Vec<i32> = {
+            let c = self.cache.lock().unwrap();
+            let mut ids: Vec<i32> = raw
+                .iter()
+                .map(|m| i64v(&m["reply_to_msg_id"]))
+                .filter(|&r| r > 0 && !c.msg_summary.contains_key(&format!("{conv}:{r}")))
+                .map(|r| r as i32)
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+        // messages.getMessages chỉ dùng cho DM / nhóm thường (channel cần channels.getMessages).
+        if !missing.is_empty() && !conv.starts_with("-100") {
+            let mut w = Writer::new(0x63c66506);
+            w.u32(super::tl::VECTOR).i32(missing.len() as i32);
+            for id in &missing {
+                w.u32(0xa676a322).i32(*id); // inputMessageID
+            }
+            match self.call(&w.0) {
+                Ok(res) => {
+                    self.ingest(&res);
+                    for m in res["messages"].as_array().into_iter().flatten() {
+                        let _ = self.message_json(m);
+                    }
+                }
+                Err(e) => eprintln!("lotus: messages.getMessages (tin được trả lời) lỗi: {e}"),
+            }
+        }
+        raw.iter().filter_map(|m| self.message_json(m)).collect()
+    }
+
+    /// messages.search theo bộ lọc (ảnh+video / tài liệu / link) → {messages, hasMore} như GET /messages.
+    ///
+    /// Đặc điểm máy chủ Lotus (đo trên dữ liệu thật): chỉ trả tin khi offset_id ≠ 0 (0 = rỗng) → trang đầu
+    /// dùng i32::MAX, trang sau đổi `before_ts` ra id; `count` không tin được (dao động theo cỡ trang) → không
+    /// trả tổng, chỉ báo còn nữa không: `messages.messages` = đã hết, `messagesSlice` = có thể còn.
+    /// Gọi dồn dập → FLOOD_WAIT nên kết quả được nhớ 60 giây.
+    fn search_filter(&self, conv: &str, filter: u32, limit: i32, before_ts: i64) -> Result<Value, RpcError> {
+        let key = format!("{conv}:{filter:x}:{limit}:{before_ts}");
+        let now = now_ms();
+        if let Some((at, v)) = self.cache.lock().unwrap().search_cache.get(&key) {
+            if now - at < 60_000 {
+                return Ok(v.clone());
+            }
+        }
+        let offset_id = if before_ts > 0 {
+            match self.cache.lock().unwrap().id_at_ts.get(&(conv.to_string(), before_ts)).copied() {
+                Some(id) => id,
+                None => return Ok(json!({ "messages": [], "hasMore": false })),
+            }
+        } else {
+            i32::MAX as i64
+        };
+        let limit = limit.clamp(1, 100);
+        let mut res = self.search_raw(conv, filter, limit, offset_id)?;
+        // Trang đầu đôi khi rỗng nhất thời (vừa bị FLOOD_WAIT) dù hội thoại có tin → thử lại một lần.
+        if before_ts == 0 && res["messages"].as_array().is_none_or(|a| a.is_empty()) {
+            std::thread::sleep(Duration::from_secs(1));
+            res = self.search_raw(conv, filter, limit, offset_id)?;
+        }
+        let raw = res["messages"].as_array().cloned().unwrap_or_default();
+        // `messagesSlice` = có thể còn; trang hụt quá nửa (hội thoại ít tin) coi như hết.
+        let has_more = res["_"] != "messages.messages" && raw.len() * 2 >= limit as usize;
+        let msgs = self.convert_page(conv, &raw);
+        let v = json!({ "messages": msgs, "hasMore": has_more });
+        if raw.is_empty() {
+            return Ok(v); // không nhớ kết quả rỗng
+        }
+        let mut c = self.cache.lock().unwrap();
+        c.search_cache.retain(|_, (at, _)| now - *at < 60_000);
+        c.search_cache.insert(key, (now, v.clone()));
+        Ok(v)
+    }
+
+    /// Tìm tin theo nội dung (ô tìm kiếm trên thanh tiêu đề): trong một hội thoại → messages.search (bộ lọc
+    /// rỗng); mọi hội thoại → messages.searchGlobal. Trả {messages:[{convId, threadType, msgId, cliMsgId, name,
+    /// fromId, colorId, avatar, text, ts}]} như zca-server.
+    fn search_text(&self, query: &str, thread: &str, limit: i32) -> Result<Value, RpcError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(json!({ "messages": [] }));
+        }
+        // Lotus không nhận từ khoá trong messages.search của một hội thoại (lỗi OTHER) → luôn tìm toàn bộ
+        // bằng messages.searchGlobal; tìm trong một hội thoại = lọc kết quả theo hội thoại đó.
+        let mut w = Writer::new(0xbf7225a4);
+        let fetch = if thread.is_empty() { limit.clamp(1, 100) } else { 100 };
+        w.i32(0).string(query).i32(0).u32(INPUT_PEER_EMPTY).i32(0).i32(fetch);
+        let res = self.call_retry(&w.0)?;
+        self.ingest(&res);
+        let hits: Vec<Value> = res["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| self.message_json(m))
+            .filter(|j| thread.is_empty() || j["convId"] == thread)
+            .take(limit.max(1) as usize)
+            .map(|j| {
+                let ty = j["type"].as_str().unwrap_or("text");
+                let text = j["content"].as_str().map(str::to_string).unwrap_or_else(|| summary_of(ty, &j["content"]));
+                json!({
+                    "convId": j["convId"], "threadType": j["threadType"], "msgId": j["msgId"], "cliMsgId": j["cliMsgId"],
+                    "name": j["name"], "fromId": j["fromId"], "colorId": j["fromId"], "avatar": j["avatar"],
+                    "text": text, "ts": j["ts"],
+                })
+            })
+            .collect();
+        Ok(json!({ "messages": hits }))
+    }
+
+    /// Một lượt messages.search (tin có id < offset_id) — trả JSON thô của máy chủ. Giãn các lượt cách nhau
+    /// ≥ 1 giây; ghi (mốc thời gian → id) để trang sau phân trang theo id.
+    fn search_raw(&self, conv: &str, filter: u32, limit: i32, offset_id: i64) -> Result<Value, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        {
+            let mut last = self.search_gate.lock().unwrap();
+            let wait = 1000 - (now_ms() - *last);
+            if wait > 0 {
+                std::thread::sleep(Duration::from_millis(wait as u64));
+            }
+            *last = now_ms();
+        }
+        let mut w = Writer::new(0x8614ef68);
+        w.i32(0);
+        self.write_input_peer(&mut w, &peer);
+        w.string("").u32(filter).i32(0).i32(0).i32(offset_id as i32).i32(0).i32(limit).i32(0).i32(0).i32(0);
+        let res = self.call_retry(&w.0)?;
+        self.ingest(&res);
+        if std::env::var_os("LOTUS_SEARCH_LOG").is_some() {
+            eprintln!(
+                "lotus: search {conv} filter={filter:x} limit={limit} offset={offset_id} → {} count={} n={}",
+                res["_"], res["count"], res["messages"].as_array().map_or(0, Vec::len)
+            );
+        }
+        let mut c = self.cache.lock().unwrap();
+        for m in res["messages"].as_array().into_iter().flatten() {
+            let (ts, id) = (i64v(&m["date"]) * 1000, i64v(&m["id"]));
+            if ts > 0 && id > 0 {
+                let e = c.id_at_ts.entry((conv.to_string(), ts)).or_insert(id);
+                *e = (*e).min(id);
+            }
+        }
+        Ok(res)
+    }
+
+    /// Link mời vào nhóm: link đang có (chatFull.exported_invite) → không có thì tạo (messages.exportChatInvite).
+    fn invite_link(&self, conv: &str) -> Result<String, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        if let Some(ConvRef::Chat(id)) = parse_conv(conv) {
+            let mut w = Writer::new(0x3b831c66);
+            w.i32(id as i32);
+            let res = self.call(&w.0)?;
+            self.ingest(&res);
+            if let Some(link) = res["full_chat"]["exported_invite"]["link"].as_str().filter(|l| !l.is_empty()) {
+                return Ok(link.to_string());
+            }
+        }
+        let mut w = Writer::new(0x14b9bcd7);
+        w.i32(0);
+        self.write_input_peer(&mut w, &peer);
+        let res = self.call(&w.0)?;
+        res["link"]
+            .as_str()
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| RpcError { code: 400, message: "máy chủ không trả link mời".into() })
+    }
+
+    /// Nhóm thường: messages.getFullChat → (thông tin nhóm, danh sách thành viên kèm tên/avatar).
+    fn group_full(&self, conv: &str) -> Result<(Value, Vec<Value>), RpcError> {
+        let Some(ConvRef::Chat(id)) = parse_conv(conv) else {
+            // Channel / siêu nhóm: chưa nối channels.getParticipants → chỉ trả tên + avatar.
+            let info = json!({ "groupId": conv, "name": self.conv_name(conv), "avt": self.conv_avatar(conv), "memberIds": [] });
+            return Ok((info, Vec::new()));
+        };
+        let mut w = Writer::new(0x3b831c66);
+        w.i32(id as i32);
+        let res = self.call(&w.0)?;
+        self.ingest(&res);
+        let full = &res["full_chat"];
+        let parts = full["participants"]["participants"].as_array().cloned().unwrap_or_default();
+        let mut admins = Vec::new();
+        let mut creator = String::new();
+        let members: Vec<Value> = parts
+            .iter()
+            .map(|p| {
+                let uid = i64v(&p["user_id"]);
+                match p["_"].as_str().unwrap_or("") {
+                    "chatParticipantCreator" => creator = uid.to_string(),
+                    "chatParticipantAdmin" => admins.push(uid.to_string()),
+                    _ => {}
+                }
+                self.profile(uid)
+            })
+            .collect();
+        let ids: Vec<String> = members.iter().filter_map(|m| m["userId"].as_str().map(str::to_string)).collect();
+        let info = json!({
+            "groupId": conv, "name": self.conv_name(conv), "avt": self.conv_avatar(conv),
+            "desc": full["about"].as_str().unwrap_or(""), "memberIds": ids, "totalMember": ids.len(),
+            "creatorId": creator, "adminIds": admins,
+            "groupPrivacy": match self.cache.lock().unwrap().chats.get(&id) {
+                Some(ch) if ch["_"] == "chat" => json!(if ch["private_chat"] == true { "private" } else { "public" }),
+                _ => Value::Null,
+            },
+        });
+        Ok((info, members))
+    }
+
+    fn send_text(&self, conv: &str, text: &str, reply_to: i64) -> Result<Value, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let random_id = i64::from_le_bytes(super::crypto::random_bytes(8).try_into().unwrap());
+        let mut w = Writer::new(0x520c3870);
+        w.i32(if reply_to > 0 { 1 } else { 0 });
+        self.write_input_peer(&mut w, &peer);
+        if reply_to > 0 {
+            w.i32(reply_to as i32);
+        }
+        w.string(text).i64(random_id);
+        let res = self.call(&w.0)?;
+        // Máy chủ trả updateShortSentMessage (DM) hoặc updates (nhóm) → hiện tin của mình ngay.
+        let msg_id = match res["_"].as_str().unwrap_or("") {
+            "updateShortSentMessage" => {
+                let to = match self.peer(conv) {
+                    Some(Peer::User { id, .. }) => json!({ "_": "peerUser", "user_id": id }),
+                    Some(Peer::Chat { id }) => json!({ "_": "peerChat", "chat_id": id }),
+                    Some(Peer::Channel { id, .. }) => json!({ "_": "peerChannel", "channel_id": id }),
+                    None => Value::Null,
+                };
+                let m = json!({ "_": "message", "out": true, "id": res["id"], "date": res["date"],
+                                "message": text, "from_id": self.my_id(), "to_id": to });
+                self.emit_message(&m);
+                res["id"].clone()
+            }
+            _ => {
+                self.on_update(&res);
+                Value::Null
+            }
+        };
+        Ok(json!({ "ok": true, "msgId": msg_id, "cliMsgId": msg_id }))
+    }
+
+    fn read(&self, conv: &str) -> Result<Value, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let mut w;
+        if let Peer::Channel { id, hash, ty, board } = &peer {
+            w = Writer::new(0xcc104937);
+            w.u32(INPUT_CHANNEL).i32(*id as i32).i64(*hash).i32(*ty).string(board).i32(0);
+        } else {
+            w = Writer::new(0x0e306d3a);
+            self.write_input_peer(&mut w, &peer);
+            w.i32(0);
+        }
+        self.call(&w.0)?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn profile(&self, uid: i64) -> Value {
+        let c = self.cache.lock().unwrap();
+        let u = c.users.get(&uid).cloned().unwrap_or(Value::Null);
+        drop(c);
+        let phone = u["phone"].as_str().unwrap_or("").to_string();
+        let name = self.user_name(uid);
+        json!({
+            "userId": uid.to_string(), "displayName": name, "avatar": self.user_avatar(uid), "phoneNumber": phone,
+            // Tên người dùng Lotus (link lotuschat.vn/w/<username>) + ngày tham gia (giây).
+            "username": u["username"].as_str().unwrap_or(""), "createdTs": u["time_join"].as_i64().unwrap_or(0),
+        })
+    }
+
+    /// Nhóm chung với một người (messages.getCommonChats) → [{groupId, name, avatar}].
+    fn common_chats(&self, uid: i64) -> Result<Value, RpcError> {
+        let hash = self.cache.lock().unwrap().users.get(&uid).map(|u| i64v(&u["access_hash"])).unwrap_or(0);
+        let mut w = Writer::new(0x0d0a48c4);
+        w.u32(0xd8292816).i32(uid as i32).i64(hash).i32(0).i32(100);
+        let res = self.call_retry(&w.0)?;
+        self.ingest(&res);
+        let groups: Vec<Value> = res["chats"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                let id = i64v(&c["id"]);
+                let conv = match c["_"].as_str()? {
+                    "channel" => format!("-100{id}"),
+                    "chatForbidden" | "channelForbidden" => return None,
+                    _ => format!("-{id}"),
+                };
+                let avatar = Some(photo_url(&c["photo"])).filter(|a| !a.is_empty()).unwrap_or_else(|| self.conv_avatar(&conv));
+                Some(json!({ "groupId": conv, "name": c["title"].as_str().unwrap_or(""), "avatar": avatar }))
+            })
+            .collect();
+        Ok(json!({ "groups": groups }))
+    }
+
+    pub fn handle(self: &Arc<Self>, stream: TcpStream, req: Request) {
+        let segs: Vec<String> = req.path.trim_matches('/').split('/').map(str::to_string).collect();
+        let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+        let q = |k: &str| req.query.iter().find(|p| p.0 == k).map(|p| p.1.clone()).unwrap_or_default();
+        let fail = |e: RpcError| {
+            let status = if e.code == 401 { "401 Unauthorized" } else { "502 Bad Gateway" };
+            respond(&stream, status, &json!({ "error": format!("Lotus: {e}") }))
+        };
+        match (req.method.as_str(), segs.as_slice()) {
+            ("GET", ["healthz"]) => respond(&stream, "200 OK", &json!({ "ok": true, "mode": "lotus", "loggedIn": self.logged_in() })),
+            ("GET", ["session", "register"]) => {
+                if sse_head(&stream) {
+                    self.qr_login(&stream);
+                    self.login_diag.store(false, Ordering::Relaxed);
+                }
+            }
+            ("GET", ["session", _]) => respond(&stream, "200 OK", &json!({ "isLoggedIn": self.logged_in() })),
+            ("DELETE", ["session", _]) => {
+                self.logout();
+                respond(&stream, "200 OK", &json!({ "message": "Đã đăng xuất" }))
+            }
+            ("GET", ["session", _, "events"]) => {
+                let (tx, rx) = std::sync::mpsc::channel::<String>();
+                self.subscribers.lock().unwrap().push(tx);
+                if !sse_head(&stream) {
+                    return;
+                }
+                let mut w = &stream;
+                loop {
+                    let frame = match rx.recv_timeout(Duration::from_secs(15)) {
+                        Ok(f) => f,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => ": ping\n\n".to_string(),
+                        Err(_) => return,
+                    };
+                    if w.write_all(frame.as_bytes()).is_err() || w.flush().is_err() {
+                        return;
+                    }
+                }
+            }
+            ("GET", ["session", _, "conversations"]) => match self.conversations() {
+                Ok(v) => respond(&stream, "200 OK", &v),
+                Err(e) => fail(e),
+            },
+            ("GET", ["session", _, "messages"]) => {
+                // types=chat.photo,chat.video.msg (lưới Ảnh / Video ở sidebar phải) → lọc trên máy chủ.
+                if !q("types").is_empty() {
+                    let limit = q("limit").parse().unwrap_or(30);
+                    let types = q("types");
+                    // Lọc theo loại bằng messages.search của Lotus (đủ toàn bộ lịch sử, kèm tổng số như app
+                    // Lotus); lỗi → quét lịch sử gần đây (chỉ ảnh / video).
+                    let filter = if types.contains("file") || types.contains("doc") {
+                        FILTER_DOCUMENT
+                    } else if types.contains("link") || types.contains("url") {
+                        FILTER_URL
+                    } else if !types.contains("video") {
+                        FILTER_PHOTOS
+                    } else if !types.contains("photo") {
+                        FILTER_VIDEO
+                    } else {
+                        FILTER_PHOTO_VIDEO
+                    };
+                    let (conv, before) = (q("threadId"), q("beforeTs").parse().unwrap_or(0));
+                    return match self.search_filter(&conv, filter, limit, before) {
+                        Ok(v) => respond(&stream, "200 OK", &v),
+                        Err(e) => fail(e),
+                    };
+                }
+                let limit = q("limit").parse().unwrap_or(50);
+                match self.history(&q("threadId"), limit, q("beforeTs").parse().unwrap_or(0)) {
+                    Ok(v) => respond(&stream, "200 OK", &v),
+                    Err(e) => fail(e),
+                }
+            }
+            ("POST", ["session", _, "send"]) => {
+                let text = s(&req.body, "message");
+                if text.trim().is_empty() {
+                    return respond(&stream, "501 Not Implemented", &json!({ "error": "Locord chưa gửi được file/ảnh lên Lotus." }));
+                }
+                let reply = i64v(&req.body["quote"]["msgId"]);
+                match self.send_text(s(&req.body, "threadId"), text, reply) {
+                    Ok(v) => respond(&stream, "200 OK", &v),
+                    Err(e) => fail(e),
+                }
+            }
+            ("POST", ["session", _, "pin-conversation"]) => {
+                let pin = req.body["pin"].as_bool().unwrap_or(true);
+                match self.toggle_pin(s(&req.body, "threadId"), pin) {
+                    Ok(v) => respond(&stream, "200 OK", &v),
+                    Err(e) => fail(e),
+                }
+            }
+            ("POST", ["session", _, "send-reaction"]) => {
+                let remove = req.body["remove"].as_bool().unwrap_or(false);
+                let code = s(&req.body, "icon");
+                match self.send_reaction(s(&req.body, "threadId"), i64v(&req.body["msgId"]), (!remove).then_some(code)) {
+                    Ok(v) => respond(&stream, "200 OK", &v),
+                    Err(e) => fail(e),
+                }
+            }
+            ("GET", ["session", _, "search-messages"]) => {
+                let limit = q("limit").parse().unwrap_or(40);
+                match self.search_text(&q("q"), &q("threadId"), limit) {
+                    Ok(v) => respond(&stream, "200 OK", &v),
+                    Err(e) => fail(e),
+                }
+            }
+            ("GET", ["session", _, "contacts"]) => match self.contacts() {
+                Ok(v) => respond(&stream, "200 OK", &v),
+                Err(e) => fail(e),
+            },
+            ("POST", ["session", _, "group-member", "add"]) => {
+                let ids: Vec<i64> = req.body["memberIds"].as_array().into_iter().flatten().map(i64v).collect();
+                match self.add_chat_users(s(&req.body, "groupId"), &ids) {
+                    Ok(v) => respond(&stream, "200 OK", &v),
+                    Err(e) => fail(e),
+                }
+            }
+            ("POST", ["session", _, "group", "name"]) => match self.edit_chat_title(s(&req.body, "groupId"), s(&req.body, "name")) {
+                Ok(v) => respond(&stream, "200 OK", &v),
+                Err(e) => fail(e),
+            },
+            // Nhắc hẹn Lotus: tạo / sửa / huỷ bằng cách nhắn Lota (bot nhắc lịch), lưu bản sao trên máy.
+            ("POST" | "PUT" | "DELETE", ["session", _, "reminder"]) => {
+                let (status, body) = self.reminder_action(&req.method, &req.body);
+                respond(&stream, status, &body)
+            }
+            ("GET", ["session", _, "reminders", "inbox"]) => {
+                respond(&stream, "200 OK", &json!({ "reminders": load_reminders() }))
+            }
+            ("GET", ["session", _, "reminders"]) => {
+                let tid = q("threadId");
+                let list: Vec<Value> = load_reminders().into_iter().filter(|r| tid.is_empty() || r["threadId"] == tid.as_str()).collect();
+                respond(&stream, "200 OK", &json!({ "reminders": list }))
+            }
+            ("POST", ["session", _, "read"]) => match self.read(s(&req.body, "threadId")) {
+                Ok(v) => respond(&stream, "200 OK", &v),
+                Err(e) => fail(e),
+            },
+            ("GET", ["session", _, "info"]) => {
+                let p = self.profile(self.my_id());
+                respond(&stream, "200 OK", &json!({ "data": { "profile": p } }))
+            }
+            ("GET", ["session", _, "me"]) => {
+                let id = self.my_id().to_string();
+                respond(&stream, "200 OK", &json!({ "ids": [id], "userId": id, "displayName": self.user_name(self.my_id()) }))
+            }
+            ("GET", ["session", _, "groups", gid]) => match self.group_full(gid) {
+                Ok((info, _)) => respond(&stream, "200 OK", &info),
+                Err(e) => fail(e),
+            },
+            ("GET", ["session", _, "group", gid, "invite-link"]) => match self.invite_link(gid) {
+                Ok(link) => respond(&stream, "200 OK", &json!({ "link": link })),
+                Err(e) => fail(e),
+            },
+            ("GET", ["session", _, "group", gid, "members"]) => match self.group_full(gid) {
+                Ok((info, members)) => {
+                    respond(&stream, "200 OK", &json!({ "members": members, "groupPrivacy": info["groupPrivacy"] }))
+                }
+                Err(e) => fail(e),
+            },
+            // Hồ sơ nhiều người (hộp thoại "Thành viên"): lấy từ bộ nhớ đệm users.
+            ("POST", ["session", _, "group-members"]) => {
+                let members: Vec<Value> =
+                    req.body["memberIds"].as_array().into_iter().flatten().map(|id| self.profile(i64v(id))).collect();
+                respond(&stream, "200 OK", &json!({ "members": members }))
+            }
+            ("GET", ["session", _, "pinned-conversations"]) => {
+                let pinned = self.cache.lock().unwrap().pinned.clone();
+                respond(&stream, "200 OK", &json!({ "pinned": pinned }))
+            }
+            // Trạng thái kết bạn: Lotus đánh dấu người trong danh bạ bằng cờ `contact` của user.
+            ("GET", ["session", _, "friend-request", uid]) => {
+                let id: i64 = uid.parse().unwrap_or(0);
+                let contact = self.cache.lock().unwrap().users.get(&id).is_some_and(|u| u["contact"] == true || u["mutual_contact"] == true);
+                respond(&stream, "200 OK", &json!({ "data": { "is_friend": i32::from(contact), "is_requesting": 0, "is_requested": 0 } }))
+            }
+            ("GET", ["session", _, "mutual-groups", uid]) => match self.common_chats(uid.parse().unwrap_or(0)) {
+                Ok(v) => respond(&stream, "200 OK", &v),
+                Err(e) => fail(e),
+            },
+            // QR kết bạn: Lotus không có ảnh QR danh thiếp như Zalo — mã hoá link hồ sơ chat
+            // https://lotuschat.vn/w/<username> (cùng dạng link mời nhóm). Chưa đặt username → không có QR.
+            ("GET", ["session", _, "user-qr", uid]) => {
+                let p = self.profile(uid.parse().unwrap_or(0));
+                let username = p["username"].as_str().unwrap_or("");
+                let link = if username.is_empty() { String::new() } else { format!("https://lotuschat.vn/w/{username}") };
+                respond(&stream, "200 OK", &json!({ "data": { "qr": "", "link": link } }))
+            }
+            ("POST", ["session", _, "user-info"]) => {
+                let p = self.profile(i64v(&req.body["userId"]));
+                respond(&stream, "200 OK", &p)
+            }
+            (method, ["session", _, rest @ ..]) if rest.first() == Some(&"secure-folder") => {
+                let (status, body) = self.secure_folder(method, rest, &req);
+                respond(&stream, status, &body)
+            }
+            (_, ["session", _, "typing"]) | (_, ["session", _, "backfill"]) | (_, ["session", _, "read-all"]) => {
+                respond(&stream, "200 OK", &json!({ "ok": true }))
+            }
+            ("GET", _) => respond(&stream, "200 OK", &json!({})),
+            _ => respond(&stream, "501 Not Implemented", &json!({ "error": "Tính năng này Locord chưa nối với Lotus Chat." })),
+        }
+    }
+}
+
+enum ConvRef {
+    User(i64),
+    Chat(i64),
+    Channel(i64),
+}
+
+/// "nhắc hẹn lúc 12:00 ngày 17/12/2026, không lặp lại" — giờ địa phương của máy.
+fn reminder_when(start_ms: i64, repeat: i64) -> String {
+    use chrono::TimeZone;
+    let when = chrono::Local
+        .timestamp_millis_opt(start_ms)
+        .single()
+        .map(|t| t.format("%H:%M ngày %d/%m/%Y").to_string())
+        .unwrap_or_default();
+    let rep = match repeat {
+        1 => "lặp lại hằng ngày",
+        2 => "lặp lại hằng tuần",
+        3 => "lặp lại hằng tháng",
+        _ => "không lặp lại",
+    };
+    format!("nhắc hẹn lúc {when}, {rep}")
+}
+
+/// Câu trả lời của Lota có xác nhận đã làm (vd "Đã lưu lịch hẹn …") hay đang hỏi lại / báo lỗi.
+fn lota_confirmed(reply: &str, marks: &[&str]) -> bool {
+    let r = reply.to_lowercase();
+    marks.iter().any(|m| r.contains(m))
+}
+
+fn reminders_path() -> std::path::PathBuf {
+    session_path().with_file_name("lotus-reminders.json")
+}
+
+fn load_reminders() -> Vec<Value> {
+    std::fs::read_to_string(reminders_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_reminders(list: &[Value]) {
+    let path = reminders_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, serde_json::to_string_pretty(list).unwrap_or_default());
+}
+
+/// Cảm xúc Lotus (reactionXxx) ↔ mã cảm xúc Zalo mà GUI dùng. Đối chiếu đúng icon trong tài nguyên Lotus.exe
+/// (`:/gui/.../reaction_<tên>.png`): like ❤️, resonable 😆, wonderful 😮, userful 😢, merciful 😡, conscious 👍.
+/// funny / original / emotion là icon riêng của Lotus (không có trong bảng chọn) → emoji gần giống.
+const REACTIONS: [(&str, u32, &str); 9] = [
+    ("reactionLike", 0xc9aebdf8, "/-heart"),
+    ("reactionReasonable", 0x1deeb527, ":))"),
+    ("reactionWonderful", 0xb8527075, ":o"),
+    ("reactionUseful", 0xb428ad51, ":-(("),
+    ("reactionMerciful", 0xb68bea84, ":-h"),
+    ("reactionConscious", 0xd00ff6f5, "/-strong"),
+    ("reactionFunny", 0xac31e0b9, "😎"),
+    ("reactionOriginal", 0x35d25b00, "🪷"),
+    ("reactionEmotion", 0xd1b355ef, "😟"),
+];
+
+fn reaction_code(kind: &str) -> String {
+    REACTIONS.iter().find(|r| r.0 == kind).map(|r| r.2.to_string()).unwrap_or_else(|| "❤️".into())
+}
+
+fn reaction_id(code: &str) -> Option<u32> {
+    let code = match code {
+        ":>" | ":')" => ":))", // các kiểu cười của bảng chọn → 😆 của Lotus
+        c => c,
+    };
+    REACTIONS.iter().find(|r| r.2 == code).map(|r| r.1)
+}
+
+/// peerUser/peerChat/peerChannel → convId của GUI.
+fn conv_of_peer(p: &Value) -> Option<String> {
+    Some(match p["_"].as_str()? {
+        "peerUser" => i64v(&p["user_id"]).to_string(),
+        "peerChat" => format!("-{}", i64v(&p["chat_id"])),
+        "peerChannel" => format!("-100{}", i64v(&p["channel_id"])),
+        _ => return None,
+    })
+}
+
+/// Thực thể tag người (messageEntityMentionName) → [{uid, pos, len, text}]; pos/len theo UTF-16 như
+/// máy chủ, `text` = đoạn tên trong tin để GUI dò lại vị trí.
+fn mentions_json(text: &str, entities: &Value) -> Vec<Value> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for e in entities.as_array().into_iter().flatten() {
+        let uid = match e["_"].as_str() {
+            Some("messageEntityMentionName") => i64v(&e["user_id"]),
+            Some("inputMessageEntityMentionName") => i64v(&e["user_id"]["user_id"]),
+            _ => continue,
+        };
+        let (pos, len) = (e["offset"].as_i64().unwrap_or(-1), e["length"].as_i64().unwrap_or(0));
+        if uid == 0 || pos < 0 || len <= 0 || pos as usize + len as usize > units.len() || !seen.insert(pos) {
+            continue;
+        }
+        let part = String::from_utf16_lossy(&units[pos as usize..(pos + len) as usize]);
+        out.push(json!({ "uid": uid.to_string(), "pos": pos, "len": len, "text": part.trim() }));
+    }
+    out.sort_by_key(|m| m["pos"].as_i64());
+    out
+}
+
+/// Chẩn đoán: `LOTUS_DUMP_RAW=<file>` → ghi thêm (append) JSON thô máy chủ trả về để đối chiếu định dạng.
+fn dump_raw(tag: &str, v: &Value) {
+    let Some(path) = std::env::var_os("LOTUS_DUMP_RAW") else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write as _;
+        let _ = writeln!(f, "== {tag}\n{}", serde_json::to_string_pretty(v).unwrap_or_default());
+    }
+}
+
+fn parse_conv(conv: &str) -> Option<ConvRef> {
+    if let Some(rest) = conv.strip_prefix("-100") {
+        return rest.parse().ok().map(ConvRef::Channel);
+    }
+    if let Some(rest) = conv.strip_prefix('-') {
+        return rest.parse().ok().map(ConvRef::Chat);
+    }
+    conv.parse().ok().map(ConvRef::User)
+}
+
+fn attr<'a>(doc: &'a Value, name: &str) -> Option<&'a Value> {
+    doc["attributes"].as_array()?.iter().find(|x| x["_"] == name)
+}
+
+fn ext_of(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 5 => ext.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Nội dung tin thường theo media → (type, content) theo định dạng phẳng mà GUI hiểu
+/// (zacord-gpui/src/bridge/lotus_content.rs). `text` = chữ kèm theo (chú thích ảnh / tệp…).
+fn media_content(media: &Value, text: &str, id: i64, grouped_id: &Value) -> (String, Value) {
+    let plain = |label: &str| {
+        let t = if text.is_empty() { label.to_string() } else if label.is_empty() { text.to_string() } else { format!("{label} {text}") };
+        ("text".to_string(), json!(t))
+    };
+    match media["_"].as_str().unwrap_or("messageMediaEmpty") {
+        "messageMediaEmpty" => plain(""),
+        "messageMediaPhoto" => {
+            let p = &media["photo"];
+            let url = p["link_cdn"].as_str().unwrap_or("");
+            if url.is_empty() {
+                return plain("[Ảnh]");
+            }
+            let mut c = json!({ "url": url, "thumb": url, "width": p["w"], "height": p["h"], "caption": text });
+            // Album (nhiều ảnh gửi cùng lúc): cùng grouped_id; thứ tự theo id tin.
+            if let Some(g) = grouped_id.as_str().filter(|g| !g.is_empty() && *g != "0") {
+                c["album"] = json!({ "id": g, "index": id, "total": 0 });
+            }
+            ("photo".into(), c)
+        }
+        "messageMediaDocument" | "messageMediaDocumentStickervoice" => {
+            let d = &media["document"];
+            let url = d["link_cdn"].as_str().unwrap_or("").to_string();
+            if url.is_empty() {
+                return plain("[Tệp]");
+            }
+            let thumb = d["thumb_cdn"].as_str().unwrap_or("").to_string();
+            let mime = d["mime_type"].as_str().unwrap_or("");
+            let name = attr(d, "documentAttributeFilename").and_then(|a| a["file_name"].as_str()).unwrap_or("").to_string();
+            if let Some(v) = attr(d, "documentAttributeVideo") {
+                return (
+                    "video".into(),
+                    json!({ "url": url, "thumb": thumb, "width": v["w"], "height": v["h"], "duration": v["duration"], "caption": text, "name": name }),
+                );
+            }
+            if let Some(a) = attr(d, "documentAttributeAudio") {
+                if a["voice"].as_bool().unwrap_or(false) || mime.starts_with("audio/ogg") {
+                    return ("audio".into(), json!({ "url": url, "duration": a["duration"] }));
+                }
+            }
+            let is_gif = mime == "image/gif" || attr(d, "documentAttributeAnimated").is_some();
+            let size = attr(d, "documentAttributeImageSize");
+            if is_gif || attr(d, "documentAttributeSticker").is_some() {
+                let (w, h) = size.map(|s| (s["w"].clone(), s["h"].clone())).unwrap_or((json!(0), json!(0)));
+                return ("gif".into(), json!({ "url": url, "thumb": if thumb.is_empty() { &url } else { &thumb }, "width": w, "height": h }));
+            }
+            // Ảnh gửi dạng tệp (có kích thước ảnh) → hiện như ảnh.
+            if mime.starts_with("image/") && size.is_some() {
+                let s = size.unwrap();
+                // Ảnh gửi dạng tệp: giữ tên / dung lượng (danh sách File ở sidebar liệt kê như app Lotus).
+                return ("photo".into(), json!({ "url": url, "thumb": if thumb.is_empty() { &url } else { &thumb }, "width": s["w"], "height": s["h"], "caption": text,
+                                                "name": name, "size": d["size"], "ext": ext_of(&name) }));
+            }
+            let name = if name.is_empty() { "Tệp".to_string() } else { name };
+            ("file".into(), json!({ "url": url, "name": name, "size": d["size"], "ext": ext_of(&name), "caption": text }))
+        }
+        "messageMediaWebPage" => {
+            let wp = &media["webpage"];
+            let url = wp["url"].as_str().unwrap_or("");
+            if wp["_"] != "webPage" || url.is_empty() {
+                return plain("");
+            }
+            let host = url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or("").trim_start_matches("www.");
+            let site = wp["site_name"].as_str().filter(|s| !s.is_empty()).unwrap_or(host);
+            (
+                "link".into(),
+                json!({
+                    "url": url, "title": wp["title"].as_str().unwrap_or(""), "description": wp["description"].as_str().unwrap_or(""),
+                    "thumb": wp["photo"]["link_cdn"].as_str().unwrap_or(""), "site": site, "text": text,
+                }),
+            )
+        }
+        "messageMediaContact" => {
+            let name = format!("{} {}", media["first_name"].as_str().unwrap_or(""), media["last_name"].as_str().unwrap_or(""));
+            ("contact".into(), json!({ "userId": i64v(&media["user_id"]).to_string(), "name": name.trim(), "phone": media["phone_number"], "avatar": "" }))
+        }
+        "messageMediaGeo" | "messageMediaGeoLive" | "messageMediaVenue" => {
+            let g = &media["geo"];
+            let (lat, long) = (g["lat"].as_f64().unwrap_or(0.0), g["long"].as_f64().unwrap_or(0.0));
+            let title = media["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Vị trí");
+            (
+                "link".into(),
+                json!({
+                    "url": format!("https://maps.google.com/?q={lat},{long}"), "title": format!("📍 {title}"),
+                    "description": media["address"].as_str().unwrap_or(""), "thumb": "", "site": "Google Maps", "text": text,
+                }),
+            )
+        }
+        "messageMediaPoll" => {
+            let q = &media["poll"]["question"];
+            let question = q.as_str().or_else(|| q["text"].as_str()).unwrap_or("");
+            plain(&format!("📊 Bình chọn: {question}"))
+        }
+        "messageMediaProduct" | "messageMediaOrderProduct" => plain("🛍 [Sản phẩm]"),
+        "messageMediaDice" => plain(media["emoticon"].as_str().unwrap_or("🎲")),
+        _ => plain("[Đính kèm]"),
+    }
+}
+
+/// Tóm tắt một tin (cho khối trích dẫn khi trả lời).
+fn summary_of(ty: &str, c: &Value) -> String {
+    let caption = c["caption"].as_str().filter(|t| !t.is_empty());
+    match ty {
+        "text" => c.as_str().unwrap_or("").to_string(),
+        "service" => c.as_str().or(c["text"].as_str()).unwrap_or("").to_string(),
+        "photo" => caption.map(|t| format!("🖼 {t}")).unwrap_or_else(|| "🖼 Hình ảnh".into()),
+        "gif" => "🖼 GIF".into(),
+        "video" => "🎬 Video".into(),
+        "audio" => "🎤 Tin nhắn thoại".into(),
+        "file" => format!("📎 {}", c["name"].as_str().unwrap_or("Tệp")),
+        "link" => c["text"].as_str().filter(|t| !t.is_empty()).or(c["url"].as_str()).unwrap_or("").to_string(),
+        "contact" => format!("👤 {}", c["name"].as_str().unwrap_or("Danh thiếp")),
+        "call" => "📞 Cuộc gọi".into(),
+        _ => String::new(),
+    }
+}
+
+trait Mode600 {
+    fn mode_600(&mut self) -> &mut Self;
+}
+
+impl Mode600 for std::fs::OpenOptions {
+    #[cfg(unix)]
+    fn mode_600(&mut self) -> &mut Self {
+        use std::os::unix::fs::OpenOptionsExt;
+        self.mode(0o600)
+    }
+    #[cfg(not(unix))]
+    fn mode_600(&mut self) -> &mut Self {
+        self
+    }
+}

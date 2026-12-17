@@ -1,0 +1,6 @@
+# libxkbcommon-x11-dev thường không cài (chỉ có runtime .so.0) → feature x11 cần `-lxkbcommon-x11`.
+# .linkshim/ chứa symlink không-version trỏ tới runtime lib. Nếu có root:
+# `sudo apt install libxkbcommon-x11-dev` rồi xoá file này + .linkshim.
+[build]
+# Đường dẫn tương đối với thư mục zacord-gpui (cargo chạy rustc từ đây).
+rustflags = ["-L", "native=.linkshim"]

@@ -1,0 +1,69 @@
+[workspace]
+resolver = "2"
+members = ["crates/zca", "crates/zca-server"]
+
+[workspace.package]
+version = "1.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# async runtime + http
+tokio = { version = "1.40", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "deflate", "brotli", "stream", "rustls-tls", "cookies", "multipart"] }
+axum = { version = "0.7", features = ["json", "query"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+url = "2.5"
+
+# serde
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+
+# crypto
+aes = "0.8"
+cbc = { version = "0.1", features = ["std"] }
+aes-gcm = "0.10"
+rsa = "0.9"
+md-5 = "0.10"
+sha2 = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+cipher = "0.4"
+
+# compression
+flate2 = "1.0"       # zlib / pako.inflate equivalent
+xz2 = "0.1"          # xz / lzma decompression (ZDB4 backup stream)
+
+# storage (SQLite only — no MongoDB, no Kafka)
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# utils
+dotenvy = "0.15"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2.0"
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.11", features = ["v4"] }
+async-trait = "0.1"
+bytes = "1.8"
+
+# Mã hoá (PBKDF2-HMAC-SHA-512 210 000 vòng cho mật khẩu sao lưu, AES-GCM) chậm gấp chục lần khi chưa tối ưu
+# → tối ưu riêng các crate này kể cả ở bản dev.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.aes-gcm]
+opt-level = 3

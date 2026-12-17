@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Zacord
+GenericName=Chat
+Comment=Zalo client with a Discord-style UI
+Exec=zacord
+Icon=zacord
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=zalo;chat;messaging;discord;
+StartupWMClass=zacord

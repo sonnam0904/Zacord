@@ -1,0 +1,1705 @@
+destroy.auth_key_none#0a9f2259 
+destroy.auth_key_fail#ea109b13 
+msgs.ack#62d6b459 msg_ids:Vector<long>
+bad.msg_notification#a7eff811 bad_msg_id:long bad_msg_seqno:int error_code:int
+bad.server_salt#edab447b bad_msg_id:long bad_msg_seqno:int error_code:int new_server_salt:long
+msgs.state_req#da69fb52 msg_ids:Vector<long>
+msgs.state_info#04deb57d req_msg_id:long info:string
+msgs.all_info#8cc0d131 msg_ids:Vector<long> info:string
+msg.detailed_info#276d3ec6 msg_id:long answer_msg_id:long bytes:int status:int
+msg.new_detailed_info#809db6df answer_msg_id:long bytes:int status:int
+msg.resend_req#7d861a08 msg_ids:Vector<long>
+rpc.error#2144ca19 error_code:int error_message:string
+rpc.answer_unknown#5e2ad36e 
+rpc.answer_dropped_running#cd78e586 
+rpc.answer_dropped#a43ad8b7 msg_id:long seq_no:int bytes:int
+future.salt#0949d9dc valid_since:int valid_until:int salt:long
+future.salts#ae500895 req_msg_id:long now:int salts:Vector<future_salt>
+pong#347773c5 msg_id:long ping_id:long
+destroy.session_ok#e22045fc session_id:long
+destroy.session_none#62d350c9 session_id:long
+new.session_created#9ec20908 first_msg_id:long unique_id:long server_salt:long
+http.wait#9299359f max_delay:int wait_after:int max_wait:int
+ipPort#d433ad73 ipv4:int port:int
+ipPortSecret#37982646 ipv4:int port:int secret:string
+accessPointRule#4679b65f phone_prefix_rules:string dc_id:int ips:Vector<Object>
+help.configSimple#5a592a6c date:int expires:int rules:Vector<Object>
+tlsClientHello#6c52c484 blocks:Vector<Object>
+tlsBlockString#4218a164 data:string
+tlsBlockRandom#4d4dc41e length:int
+tlsBlockZero#09333afb length:int
+tlsBlockDomain#10e8636f 
+tlsBlockGrease#e675a1c1 seed:int
+tlsBlockPublicKey#9eb95b5c 
+tlsBlockScope#e725d44f entries:Object
+boolFalse#bc799737 
+boolTrue#997275b5 
+true#3fedd339 
+error#c4b9f9bb code:int text:string
+null#56730bcc 
+inputPeerEmpty#7f3b18ea 
+inputPeerSelf#7da07ec9 
+inputPeerChat#179be863 chat_id:int
+inputPeerUser#7b8e7de6 user_id:int access_hash:long
+inputPeerUserAlias#8fbef439 flags:int user_id:int as_alias:flags.0?int access_hash:long
+inputPeerChannel#20adaef8 channel_id:int access_hash:long type:int board:string tab:int
+inputPeerUserFromMessage#17bae2e6 peer:Object msg_id:int user_id:int
+inputPeerChannelFromMessage#9c95f7bb peer:Object msg_id:int channel_id:int
+inputPeerWaitingChat#165bf8a3 flags:int chat_id:int
+inputPeerWaitingChannel#125af8a2 flags:int channel_id:int
+inputPeerHiddenArchived#f97623ef flags:int user_id:int as_alias:flags.0?int
+inputPeerSecretArchived#ab58e274 flags:int user_id:int as_alias:flags.0?int
+inputUserEmpty#b98886cf 
+inputUserSelf#f7c1b13f 
+inputUser#d8292816 user_id:int access_hash:long
+inputUserFromMessage#2d117597 peer:Object msg_id:int user_id:int
+inputContact#d2d8c683 client_id:long phone:string username:string first_name:string last_name:string
+inputPhoneContact#f392b7f4 client_id:long phone:string first_name:string last_name:string
+inputFile#f52ff27f id:long parts:int name:string md5_checksum:string
+inputFileBig#fa4f0bb5 id:long parts:int name:string
+inputFileCDN#2f7c5ea7 id:long bucket_name:string file_name:string auth_id:long w:int h:int
+inputMediaEmpty#9664f57f 
+inputMediaUploadedPhoto#1e287d04 flags:int file:Object stickers:flags.0?Object ttl_seconds:flags.1?int
+inputMediaPhoto#b3ba0635 flags:int id:Object ttl_seconds:flags.0?int qr_code_user:flags.1?int
+inputMediaGeoPoint#f9c44144 geo_point:Object
+inputMediaContact#f8ab7dfc flags:int phone_number:string first_name:string last_name:string id:flags.0?int vcard:string
+inputMediaUploadedDocument#5b38c6c1 flags:int nosound_video:flags.3?true file:Object thumb:flags.2?Object mime_type:string attributes:Object stickers:flags.0?Object ttl_seconds:flags.1?int
+inputMediaDocument#23ab23d2 flags:int id:Object ttl_seconds:flags.0?int
+inputMediaVenue#c13d1c11 geo_point:Object title:string address:string provider:string venue_id:string venue_type:string
+inputMediaPhotoExternal#e5bbfe1a flags:int url:string ttl_seconds:flags.0?int
+inputMediaDocumentExternal#fb52dc99 flags:int url:string ttl_seconds:flags.0?int
+inputMediaGame#d33f43f3 id:Object
+inputMediaInvoice#f4e096c3 flags:int title:string description:string photo:flags.0?Object invoice:Object payload:string provider:string provider_data:Object start_param:string
+inputMediaGeoLive#ce4e82fd flags:int stopped:flags.0?true geo_point:Object period:flags.1?int
+inputMediaPoll#0f94e5f1 flags:int poll:Object correct_answers:flags.0?Vector<string> solution:flags.1?string solution_entities:flags.1?Object
+inputMediaDice#e66fbf7b emoticon:string
+inputMediaPhotoCdn#db555d99 flags:int id:Object caption:string bucket_name:string file_name:string auth_id:long w:int h:int config:flags.6?Object
+inputMediaCachePhotoCDN#46a3a354 flags:int id:Object caption:string config:flags.6?Object
+inputMediaUploadDocumentCDN#55d37f6c flags:int thumb:flags.0?Object id:Object caption:string bucket_name:string file_name:string auth_id:long key:string upload_id:string completed_parts:Object attributes:Object config:flags.6?Object qr_code_user:flags.7?int
+inputMediaDocumentCacheCDN#268a41e3 flags:int id:Object caption:string config:flags.6?Object
+inputMediaDocumentStickerVoice#48c931c6 flags:int sticker:Object sticker_voice:flags.0?Object custom_voice:flags.1?Object custom_voice_attributes:flags.1?Object
+inputChatPhotoEmpty#1ca48f57 
+inputChatUploadedPhoto#927c55b4 file:Object
+inputChatPhoto#8953ad37 id:Object
+inputChatPhotoCdn#927c55b5 id:Object bucket_name:string file_name:string auth_id:long w:int h:int
+inputGeoPointEmpty#e4c123d6 
+inputGeoPoint#f3b7acc9 lat:double long:double
+inputPhotoEmpty#1cd7bf0d 
+inputPhoto#3bb3b94a id:long access_hash:long file_reference:string
+inputPhotoCDN#ea06d87a id:long bucket_name:string file_name:string auth_id:long w:int h:int
+inputFileLocation#dfdaabe1 volume_id:long local_id:int secret:long file_reference:string
+inputEncryptedFileLocation#f5235d55 id:long access_hash:long
+inputDocumentFileLocation#bad07584 id:long access_hash:long file_reference:string thumb_size:string
+inputSecureFileLocation#cbc7ee28 id:long access_hash:long
+inputTakeoutFileLocation#29be5899 
+inputPhotoFileLocation#40181ffe id:long access_hash:long file_reference:string thumb_size:string
+inputPeerPhotoFileLocation#27d69997 flags:int big:flags.0?true peer:Object volume_id:long local_id:int
+inputStickerSetThumb#0dbaeae9 stickerset:Object volume_id:long local_id:int
+peerUser#9db1bc6d user_id:int
+peerUserAlias#2043bff4 flags:int user_id:int as_alias:flags.0?int
+peerChat#bad0e5bb chat_id:int
+peerChannel#bddde532 channel_id:int type:int board:string tab:int
+peerWaitingChat#aa50e5ab flags:int private_chat:flags.0?true chat_id:int inviter_id:int invited_id:int
+peerWaitingChannel#becdb532 flags:int private_chat:flags.0?true channel_id:int inviter_id:int invited_id:int
+peerHiddenArchived#41a8784f flags:int user_id:int as_alias:flags.0?int
+peerSecretArchived#b55bfca5 flags:int user_id:int as_alias:flags.0?int
+storage.fileUnknown#aa963b05 
+storage.filePartial#40bc6f52 
+storage.fileJpeg#007efe0e 
+storage.fileGif#cae1aadf 
+storage.filePng#0a4f63c0 
+storage.filePdf#ae1e508d 
+storage.fileMp3#528a0677 
+storage.fileMov#4b09ebbc 
+storage.fileMp4#b3cea0e4 
+storage.fileWebp#1081464c 
+userEmpty#200250ba id:int
+user#5e8f8cdc flags:int self:flags.10?true contact:flags.11?true mutual_contact:flags.12?true deleted:flags.13?true bot:flags.14?true bot_chat_history:flags.15?true bot_nochats:flags.16?true verified:flags.17?true restricted:flags.18?true min:flags.20?true bot_inline_geo:flags.21?true id:int access_hash:flags.0?long first_name:flags.1?string last_name:flags.2?string username:flags.3?string phone:flags.4?string photo:flags.5?Object status:flags.6?Object bot_info_version:flags.14?int restriction_reason:flags.18?Object bot_inline_placeholder:flags.19?string lang_code:flags.22?string viva_id:flags.30?string is_alias:flags.29?true is_default_forward_alias:flags.28?true chat_joined:flags.27?Vector<int> blocking:flags.26?true half_alias:flags.25?true owner_user_id:flags.29?int is_default_private_alias:flags.31?true raw_full_name:flags.7?string time_join:int
+userProfilePhotoEmpty#4f11bae1 
+userProfilePhoto#ecd75d8c photo_id:long photo_small:Object photo_big:Object dc_id:int
+userProfilePhotoCDN#4251e5a2 photo_id:long link_cdn:string w:int h:int
+userStatusEmpty#09d05049 
+userStatusOnline#edb93949 expires:int
+userStatusOffline#008c703f was_online:int
+userStatusRecently#e26f42f1 
+userStatusLastWeek#07bf09fc 
+userStatusLastMonth#77ebc742 
+userMenu#7306f6df menu_row:Object
+botBinding#ffdfca09 bot:Object
+shopFull#50e39c9b flags:int e_shop_token:string shop:Object total_products:int suggest_products:flags.0?Object is_active:flags.1?Object
+shop#4a900303 flags:int id:long lotus_shop_id:string name:string email:flags.0?string phone:flags.1?string description:flags.2?string banner:flags.3?Object avatar:flags.4?Object viva_id:flags.5?string e_shop_token:flags.6?string status:flags.7?true hot_line:flags.8?string
+shopInfo#1da2bfab flags:int name:string email:flags.0?string phone:flags.1?string hot_line:flags.2?string description:flags.3?string
+productItem#b71ac5b3 flags:int id:long sku_code:string price:double compare_price:double discount_price:double total_item_sold:int image:Object is_default:true attributes:Object
+productBrand#1b03a728 id:long title:string
+productCategory#81ea37a1 flags:int id:long name:string descriptions:flags.0?string parent_id:flags.1?long status:flags.2?true picture:flags.3?Object
+productAttributeItem#a46e8419 id:long name:string
+productAttribute#c73db5f7 flags:int id:long title:string value_items:flags.0?Object
+productCampaign#9b2bcc80 id:long name:string type:int start_time:int end_time:int
+productTag#7c32d0ff id:long name:string
+orderCustomer#d448cfa3 flags:int name:string avatar:flags.0?Object social_id:flags.1?string
+orderAddress#9564dbca flags:int id:long details:string p_code:flags.0?string d_code:flags.1?string v_code:flags.2?string customer_id:long name:string phone:string is_default:flags.3?true status:flags.4?true office_hours:flags.5?true
+shopActionDetail#b974a29b status:int
+product#5cd68112 flags:int id:long lotus_product_id:string name:string image:Object descriptions:string price:double compare_price:flags.0?double percent_discount:flags.0?int is_hot:flags.1?true total_sold:int total_view:flags.2?int campaign_id:flags.3?long campaign_name:flags.3?string created_time:int updated_time:int link_detail:string shop:Object items:Object product_attachments:Object brand:Object categories:Object attributes:Object campaigns:flags.3?Object tags:flags.4?Object
+productEmpty#8a135288 
+productPending#5c3a29fc id:long
+productCartEmpty#e72f48b0 
+productCartPending#38e017be product_item_id:long token:string
+productCart#aac336b0 flags:int id:long product_item_id:long token:string name:string price:double compare_price:flags.0?double percent_discount:flags.0?int total_item_sold:int image:Object attribute_label:string
+productOrder#56691789 flags:int id:long order_code:string token:string status:string payment_status:flags.0?true total_price:double customer:Object address:Object product_items:Object
+productOrderEmpty#e51d66f8 
+productOrderPending#6230dfef id:long token:string
+orderProductItem#40ee8cb3 id:long product_id:long quantity:int price:double name:string attribute_lable:string avatar:Object
+chatEmpty#9ba2d800 id:int
+chat#3bda1bef flags:int creator:flags.0?true kicked:flags.1?true left:flags.2?true admin:flags.4?true deactivated:flags.5?true id:int title:string photo:Object participants_count:int date:int version:int migrated_to:flags.6?Object admin_rights:flags.14?Object default_banned_rights:flags.18?Object private_chat:flags.30?true hidden_prehistory:flags.29?true banned_rights:flags.15?Object username:flags.3?string about:flags.28?string enable_censored:flags.27?true enable_approved:flags.26?true slow_mode_enabled:flags.10?true
+chatForbidden#07328bdb id:int title:string
+chatWaitApprove#b8d0bdad flags:int id:int title:string photo:Object participants_count:int private_chat:flags.30?true
+channelWaitApprove#c5d0abad flags:int id:int access_hash:flags.13?long title:string photo:Object date:int participants_count:int private_chat:flags.30?true
+channelForbidden#289da732 flags:int broadcast:flags.5?true megagroup:flags.8?true id:int access_hash:long title:string until_date:flags.16?int
+channel#d31a961e flags:int creator:flags.0?true left:flags.2?true broadcast:flags.5?true verified:flags.7?true megagroup:flags.8?true restricted:flags.9?true signatures:flags.11?true min:flags.12?true scam:flags.19?true has_link:flags.20?true has_geo:flags.21?true slowmode_enabled:flags.22?true id:int access_hash:flags.13?long title:string username:flags.6?string photo:Object date:int version:int restriction_reason:flags.9?Object admin_rights:flags.14?Object banned_rights:flags.15?Object default_banned_rights:flags.18?Object participants_count:flags.17?int waiting_approve:flags.23?true join_request:flags.24?true private_chat:flags.25?true type:int global_search:flags.26?true hidden_prehistory:flags.29?true enable_censored:flags.30?true
+chatFromQuickChat#98675c17 flags:int creator:flags.0?true kicked:flags.1?true left:flags.2?true admin:flags.4?true deactivated:flags.5?true id:int title:string photo:Object participants_count:int date:int version:int migrated_to:flags.6?Object admin_rights:flags.14?Object default_banned_rights:flags.18?Object quick_chat:flags.30?true list_avatar:flags.29?Vector<int> hidden_prehistory:flags.28?true private_chat:flags.27?true banned_rights:flags.15?Object username:flags.3?string about:flags.26?string
+convo#496881b8 flags:int creator:flags.0?true kicked:flags.1?true left:flags.2?true deactivated:flags.5?true create_from_chat_1_1:flags.29?true id:int title:string photo:Object participants_count:int date:int version:int migrated_to:flags.6?Object admin_rights:flags.14?Object default_banned_rights:flags.18?Object convo:flags.28?Object discussion_count:int creator_id:flags.3?int hide_action_change_title:flags.27?true is_main_screen:flags.26?true sub_title:Vector<int> show_button_do_not_disturb_convo:flags.30?true title_convo_edited:flags.31?true enable_censored:flags.25?true slow_mode_enabled:flags.10?true
+chatFull#1b7c9db3 flags:int can_set_username:flags.7?true has_scheduled:flags.8?true id:int about:string participants:Object chat_photo:flags.2?Object notify_settings:Object exported_invite:Object bot_info:flags.3?Object pinned_msg_id:flags.6?int folder_id:flags.11?int multiple_pinned_message:flags.30?Object slowmode_seconds:flags.9?int slowmode_next_send_date:flags.10?int requests_pending:flags.28?int recent_requesters:flags.28?Vector<int>
+channelFull#ae05eaed flags:int can_view_participants:flags.3?true can_set_username:flags.6?true can_set_stickers:flags.7?true hidden_prehistory:flags.10?true can_view_stats:flags.12?true can_set_location:flags.16?true has_scheduled:flags.19?true id:int about:string participants_count:flags.0?int admins_count:flags.1?int kicked_count:flags.2?int banned_count:flags.2?int online_count:flags.13?int read_inbox_max_id:int read_outbox_max_id:int unread_count:int chat_photo:Object notify_settings:Object exported_invite:Object bot_info:Object migrated_from_chat_id:flags.4?int migrated_from_max_id:flags.4?int pinned_msg_id:flags.5?int stickerset:flags.8?Object available_min_id:flags.9?int folder_id:flags.11?int linked_chat_id:flags.14?int location:flags.15?Object slowmode_seconds:flags.17?int slowmode_next_send_date:flags.18?int channel_tab_setting:flags.21?Object pts:int participants_introduce_string:flags.20?string multiple_pinned_message_list:flags.22?Object participants_hidden:flags.27?true requests_pending:flags.28?int recent_requesters:flags.28?Vector<int> default_send_as:flags.29?Object
+chatParticipant#c8d7493e user_id:int inviter_id:int date:int
+chatParticipantCreator#cb58b0b4 flags:int user_id:int date:int admin_rights:flags.0?Object rank:flags.1?string
+chatParticipantAdmin#05b68da4 flags:int user_id:int inviter_id:int performer_id:int date:int admin_rights:flags.0?Object rank:flags.1?string notify_settings:Object
+chatParticipantRestricted#c8d7494d flags:int user_id:int inviter_id:int date:int restriction_rights:Object
+chatParticipantsForbidden#fc900c2b flags:int chat_id:int self_participant:flags.0?Object
+chatParticipants#3f460fed chat_id:int participants:Object version:int
+chatPhotoEmpty#37c1011c 
+chatPhoto#475cdbd5 photo_small:Object photo_big:Object dc_id:int
+chatPhotoCdn#6153276b id:long link_cdn:string w:int h:int
+messageEmpty#83e5de54 id:int
+message#6a18de5b flags:int out:flags.1?true mentioned:flags.4?true media_unread:flags.5?true silent:flags.13?true post:flags.14?true from_scheduled:flags.18?true legacy:flags.19?true edit_hide:flags.21?true id:int from_id:flags.8?int to_id:Object fwd_from:flags.2?Object via_bot_id:flags.11?int reply_to_msg_id:flags.3?int date:int message:string media:flags.9?Object reply_markup:flags.6?Object entities:flags.7?Object views:flags.10?int edit_date:flags.15?int post_author:flags.16?string grouped_id:flags.17?long restriction_reason:flags.22?Object off_noti_local:flags.20?true post_info:flags.23?Object cover:flags.12?Object security_message:flags.27?true security_group_id:flags.27?int do_not_delete:flags.30?true self_destruction_after_sent:flags.29?true self_destruction_after_read:flags.28?true time_destruction:int is_shrink:flags.26?true convo_from:flags.24?Object convo_id:flags.25?int extend:flags.0?Object
+messageCover#2557ded9 flags:int out:flags.1?true mentioned:flags.4?true media_unread:flags.5?true silent:flags.13?true post:flags.14?true from_scheduled:flags.18?true legacy:flags.19?true edit_hide:flags.21?true id:int from_id:flags.8?int to_id:Object fwd_from:flags.2?Object via_bot_id:flags.11?int reply_to_msg_id:flags.3?int date:int message:string media:flags.9?Object reply_markup:flags.6?Object entities:flags.7?Object views:flags.10?int edit_date:flags.15?int post_author:flags.16?string grouped_id:flags.17?long restriction_reason:flags.22?Object off_noti_local:flags.20?true post_info:flags.23?Object cover:flags.12?Object
+messageService#9e19a1e8 flags:int out:flags.1?true mentioned:flags.4?true media_unread:flags.5?true silent:flags.13?true post:flags.14?true legacy:flags.19?true id:int from_id:flags.8?int to_id:Object reply_to_msg_id:flags.3?int date:int action:Object service_group_id:flags.30?int is_shrink:flags.26?true convo_from:flags.24?Object convo_id:flags.25?int off_noti_local:flags.20?true time_auto_unpin:flags.6?int num_of_list_user_id_pinned:flags.7?int pin_type:flags.9?int
+messageCoverHeader#62fcdfbf flags:int from_viva_id:flags.0?string from_name:flags.1?string question_id:flags.2?string content:string date:int
+messageMediaEmpty#3ded6320 
+messageMediaPhoto#d0a2e18c flags:int photo:flags.0?Object ttl_seconds:flags.2?int config:flags.6?Object qr_code_user:flags.7?int
+messageMediaGeo#56e0d474 geo:Object
+messageMediaContact#cbf24940 phone_number:string first_name:string last_name:string vcard:string user_id:int
+messageMediaUnsupported#9f84f49e 
+messageMediaDocument#fb20cfaf flags:int document:flags.0?Object ttl_seconds:flags.2?int config:flags.6?Object
+messageMediaWebPage#a32dd600 webpage:Object
+messageMediaVenue#2ec0533f geo:Object title:string address:string provider:string venue_id:string venue_type:string
+messageMediaGame#fdb19008 game:Object
+messageMediaInvoice#84551347 flags:int shipping_address_requested:flags.1?true test:flags.3?true title:string description:string photo:flags.0?Object receipt_msg_id:flags.2?int currency:string total_amount:long start_param:string
+messageMediaGeoLive#7c3c2609 geo:Object period:int
+messageMediaPoll#4bd6e798 poll:Object results:Object
+messageMediaDice#3f7ee58b value:int emoticon:string
+messageMediaProduct#a4b1b7c4 product:Object
+messageMediaOrderProduct#da606674 order:Object
+messageMediaDocumentStickervoice#9d45495b flags:int document:flags.0?Object sticker_voice:flags.1?Object is_custom_voice:flags.2?true
+messageMediaVivaCardJSON#1b710e5b viva_card_json:string
+postInfo#d3790c61 flags:int post_id:string message:flags.1?string channel_id:flags.2?int board:flags.3?string viva_id:flags.4?string views:flags.5?int likes:flags.6?int comments:flags.7?int re_posts:flags.8?int posts:flags.9?int sends:flags.10?int like_status:flags.11?int name_board:flags.12?string time_post:flags.13?int
+messageActionEmpty#b6aef7b0 
+messageActionChatCreate#a6638b9a title:string users:Vector<int>
+messageActionPrivateChatCreate#254ee982 flags:int title:string users:Vector<int>
+messageActionChatEditTitle#b5a1ce5a title:string
+messageActionConvoEditTitle#c2c05ba0 prev_title:string title:string
+messageActionChatEditPhoto#7fcb13a8 photo:Object
+messageActionChatDeletePhoto#95e3fbef 
+messageActionChatAddUser#488a7337 users:Vector<int>
+messageActionChatDeleteUser#b2ae9b0c user_id:int
+messageActionChatJoinedByLink#f89cf5e8 inviter_id:int
+messageActionChannelCreate#95d2ac92 title:string
+messageActionChatMigrateTo#51bdb021 channel_id:int
+messageActionChannelMigrateFrom#b055eaee title:string chat_id:int
+messageActionPinMessageLayer126#94bd38ed 
+messageActionPinMessage#be2a91e2 pinner_id:int
+messageActionHistoryClear#9fbab604 
+messageActionGameScore#92a72876 game_id:long score:int
+messageActionPaymentSentMe#8f31b327 flags:int currency:string total_amount:long payload:string info:flags.0?Object shipping_option_id:flags.1?string charge:Object
+messageActionPaymentSent#40699cd0 currency:string total_amount:long
+messageActionPhoneCallOld#80e11a7f flags:int video:flags.2?true call_id:long reason:flags.0?Object duration:flags.1?int
+messageActionPhoneCall#70c43dd6 flags:int room_call_id:long room_type:Object reason:flags.0?Object duration:flags.1?int video:flags.2?true has_record:flags.3?true convo_id:flags.4?int document:flags.5?Object admin_id:flags.6?int
+messageActionCreatedRoomCall#d853c21d flags:int input_room_call:Object
+messageActionRoomCall#83ac7ea9 flags:int input_room_call:Object duration:flags.0?int
+messageActionJoinedRoomCall#89afe0a7 flags:int input_room_call:Object user_id:int
+messageActionScreenshotTaken#4792929b 
+messageActionCustomAction#fae69f56 message:string
+messageActionBotAllowed#abe9affe domain:string
+messageActionSecureValuesSentMe#1b287353 values:Object credentials:Object
+messageActionSecureValuesSent#d95c6154 types:Object
+messageActionContactSignUp#f3f25f76 
+messageActionChatInviteToGroup#b719fc7b flags:int chat_id:int user_id:int inviter_id:int
+messageActionChatInviteToChannel#cd57e3a3 flags:int channel_id:int user_id:int inviter_id:int
+messageActionCheckPrivacyAliasCall#bf037e5b user_id:int user_alias:int chat_id:int link:string
+messageActionWaitingGroup#2ea157e7 flags:int
+messageActionWaitingApprove#c8f36dc8 flags:int user_id:int
+messageActionEnableSlowMode#ee45a71d flags:int title:string chat_id:int
+messageActionTranferAlias#bc39b986 old_user_id:int new_user_id:int
+messageActionSecureForDialog#6ce43ae6 flags:int chat_secure:flags.0?true user_alias:flags.2?int security_group_id:flags.3?int
+messageActionDoNotDeleteDialog#f684310a flags:int do_not_delete:flags.0?true user_alias_id:flags.1?int
+messageActionSelfDestructionMessageDialog#1ee6af2b flags:int self_destruction_after_sent:flags.0?true self_destruction_after_read:flags.1?true time_destruction:int user_alias_id:flags.2?int
+messageActionConvoJoined#b69b00a0 inviter_id:int
+messageActionPrivateChatJoined#a26a0a62 inviter_id:int chat_id:int title:string
+messageActionPrivateChatJoinedV2#3fb743a7 flags:int inviter_id:int chat_id:int title:string user_id:flags.0?int is_approved:flags.1?true
+messageActionPrivateChannelJoinedV2#2ab712e7 flags:int inviter_id:int channel_id:int title:string user_id:flags.0?int is_approved:flags.1?true
+messageActionWaitingApproveChannel#c2a12dc8 flags:int user_id:int
+messageActionQuickChatCreate#614b339d link:string users:Vector<int>
+messageActionConvoCreate#bf827b39 
+messageActionConvoTitle#b2e9bdf1 flag:int creator_user_id:int invite_link:string
+messageActionRecommendContact#f902b202 flags:int owner_msg:int sender_user_id:int msg_id:int forward_by:flags.1?int
+messageActionSendContact#efbd7ead flags:int sender_user_id:int receiver_user_id:int msg_id:int forward_by:flags.1?int
+messageActionSecretArchivedRecommendChangeAlias#cb3dd310 
+messageActionChangeGroupType#7961c90e flags:int admin_id:int is_private_chat:flags.0?true
+messageActionRecommendChangeAliasOnChangeGroupType#31a157d7 flags:int chat_id:int user_id:int admin_id:int is_private_chat:flags.0?true other_user_id:flags.1?int
+messageActionReplySendContact#8287a0fb flags:int is_refused:flags.0?true forward_by:int receiver_user_id:int
+messageActionReplySendContactToSender#21885dad flags:int is_refused:flags.0?true owner_user_id:int receiver_user_id:int
+messageActionUnpinnedMessage#f0e1c4cd pinner_id:int
+messageActionUpdateSettingPinMessageLayer139#46043ccb flags:int pinner_id:int time_auto_unpin:flags.0?int num_of_list_user_id_pinned:flags.1?int pin_type:flags.2?int
+messageActionPinMessageLayer139#1b6d4081 flags:int pinner_id:int time_auto_unpin:flags.0?int num_of_list_user_id_pinned:flags.1?int pin_type:flags.2?int
+messageActionUnpinnedMessageLayer139#da3d9bbf flags:int pinner_id:int pin_type:flags.0?int
+messageActionUnpinAllMessageLayer139#74f6e1dc flags:int pinner_id:int pin_type:flags.0?int
+dialog#f6e3f4c1 flags:int pinned:flags.2?true unread_mark:flags.3?true peer:Object top_message:int read_inbox_max_id:int read_outbox_max_id:int unread_count:int unread_mentions_count:int unread_reactions_count:int notify_settings:Object pts:flags.0?int draft:flags.1?Object folder_id:flags.4?int do_not_disturb:flags.30?true secure_dialog:flags.29?true user_alias:flags.28?int achive_secure_dialog:flags.27?true self_destruction_after_sent:flags.26?true self_destruction_after_read:flags.25?true time_destruction:int do_not_delete:flags.24?true popup_dialog:flags.23?Object is_show_toast_secret_archive:flags.22?true dialog_type:flags.7?int self_destruction_only_me:flags.10?true self_destruction_after_sent_dialog:flags.11?true time_destruction_dialog:int message_convo_rank_highest:int
+dialogFolder#71bd134c flags:int pinned:flags.2?true folder:Object peer:Object top_message:int unread_muted_peers_count:int unread_unmuted_peers_count:int unread_muted_messages_count:int unread_unmuted_messages_count:int
+dialogFilter#aa472651 flags:int contacts:flags.0?true non_contacts:flags.1?true groups:flags.2?true broadcasts:flags.3?true bots:flags.4?true exclude_muted:flags.11?true exclude_read:flags.12?true exclude_archived:flags.13?true title_noanimate:flags.28?true id:int title:Object emoticon:flags.25?string color:flags.27?int pinned_peers:Object include_peers:Object exclude_peers:Object
+dialogFilterDefault#363293ae 
+updateDialogFilter#26ffde7d flags:int id:int filter:flags.0?Object
+updateDialogFilterOrder#a5d72105 order:Vector<int>
+updateDialogFilters#3504914f 
+updateNewMessage#1f2b0afd message:Object pts:int pts_count:int
+updateMessageID#4e90bfd6 id:int random_id:long
+updateDeleteMessages#a20db0e5 messages:Vector<int> pts:int pts_count:int
+updateUserTyping#5c486927 user_id:int action:Object
+updateChatUserTyping#9a65ea1f chat_id:int user_id:int action:Object
+updateChatParticipants#07761198 participants:Object
+updateUserStatus#1bfbd823 user_id:int status:Object
+updateUserName#a7332b73 user_id:int first_name:string last_name:string username:string
+updateUserPhoto#95313b0c user_id:int date:int photo:Object previous:Object
+updateNewEncryptedMessage#12bcbd9a message:Object qts:int
+updateEncryptedChatTyping#1710f156 chat_id:int
+updateEncryption#b4a2e88d chat:Object date:int
+updateEncryptedMessagesRead#38fe25b7 chat_id:int max_date:int date:int
+updateChatParticipantAdd#ea4b0e5c chat_id:int user_id:int inviter_id:int date:int version:int
+updateChatParticipantDelete#6e5f8c22 chat_id:int user_id:int version:int
+updateDcOptions#8e5e9873 dc_options:Object
+updateUserBlocked#80ece81a user_id:int blocked:Object
+updateNotifySettings#bec268ef peer:Object notify_settings:Object
+updateServiceNotification#ebe46819 flags:int popup:flags.0?true inbox_date:flags.1?int type:string message:string media:Object entities:Object
+updatePrivacy#ee3b272a key:Object rules:Object
+updateUserPhone#12b9417b user_id:int phone:string
+updateReadIDMessageRankOther#6cefc607 peer:Object message_convo_rank_highest:int pts:int pts_count:int
+updateReadHistoryInbox#9c974fdf flags:int folder_id:flags.0?int peer:Object max_id:int still_unread_count:int pts:int pts_count:int
+updateReadHistoryOutbox#2f2f21bf peer:Object max_id:int pts:int pts_count:int
+updateReadHistoryInboxAlias#9961fd5f flags:int folder_id:flags.0?int peer:Object max_id:int still_unread_count:int pts:int pts_count:int user_alias_id:flags.1?int
+updateReadHistoryOutboxAlias#2f2f21ab flags:int peer:Object max_id:int pts:int pts_count:int user_alias_id:flags.1?int
+updateWebPage#7f891213 webpage:Object pts:int pts_count:int
+updateReadMessagesContents#68c13933 messages:Vector<int> pts:int pts_count:int
+updateChannelTooLong#eb0467fb flags:int channel_id:int pts:flags.0?int
+updateChannel#b6d45656 channel_id:int
+updateNewChannelMessage#62ba04d9 message:Object pts:int pts_count:int
+updateReadChannelInbox#330b5424 flags:int folder_id:flags.0?int channel_id:int max_id:int still_unread_count:int pts:int
+updateDeleteChannelMessages#c37521c9 channel_id:int messages:Vector<int> pts:int pts_count:int
+updateChannelMessageViews#98a12b4b channel_id:int id:int views:int
+updateChatParticipantAdmin#693a7ecb flags:int chat_id:int user_id:int is_admin:Object performer_id:int version:int admin_rights:flags.0?Object rank:flags.1?string notify_settings:Object
+updateNewStickerSet#688a30aa stickerset:Object
+updateStickerSetsOrder#0bb2d201 flags:int masks:flags.0?true order:Vector<long>
+updateStickerSets#43ae3dec 
+updateSavedGifs#9375341e 
+updateBotInlineQuery#54826690 flags:int query_id:long user_id:int query:string geo:flags.0?Object offset:string
+updateBotInlineSend#0e48f964 flags:int user_id:int query:string geo:flags.0?Object id:string msg_id:flags.1?Object
+updateEditChannelMessage#1b3f4df7 message:Object pts:int pts_count:int
+updateChannelPinnedMessage#98592475 channel_id:int id:int
+updateBotCallbackQuery#e73547e1 flags:int query_id:long user_id:int peer:Object msg_id:int chat_instance:long data:flags.0?string game_short_name:flags.1?string
+updateEditMessage#e40370a3 message:Object pts:int pts_count:int
+updateInlineBotCallbackQuery#f9d27a5a flags:int query_id:long user_id:int msg_id:Object chat_instance:long data:flags.0?string game_short_name:flags.1?string
+updateReadChannelOutbox#25d6c9c7 channel_id:int max_id:int
+updateDraftMessage#ee2bb969 peer:Object draft:Object
+updateReadFeaturedStickers#571d2742 
+updateRecentStickers#9a422c20 
+updateConfig#a229dd06 
+updatePtsChanged#3354678f 
+updateUnreadCountWithoutChannels#9961fd5d unread_count_without_channels:int pts:int pts_count:int
+updateChannelWebPage#40771900 channel_id:int webpage:Object pts:int pts_count:int
+updateDialogPinned#6e6fe51c flags:int pinned:flags.0?true folder_id:flags.1?int peer:Object
+updatePinnedDialogs#fa0f3ca2 flags:int folder_id:flags.1?int order:flags.0?Object
+updateBotWebhookJSON#8317c0c3 data:Object
+updateBotWebhookJSONQuery#9b9240a6 query_id:long data:Object timeout:int
+updateBotShippingQuery#e0cdc940 query_id:long user_id:int payload:string shipping_address:Object
+updateBotPrecheckoutQuery#5d2f3aa9 flags:int query_id:long user_id:int payload:string info:flags.0?Object shipping_option_id:flags.1?string currency:string total_amount:long
+updatePhoneCall#e45de820 flags:int phone_call:Object actor_user_id:int owner_user_id:int
+updateLangPackTooLong#46560264 lang_code:string
+updateLangPack#56022f4d difference:Object
+updateFavedStickers#e511996d 
+updateChannelReadMessagesContents#89893b45 channel_id:int messages:Vector<int>
+updateContactsReset#7084a7be 
+updateChannelAvailableMessages#70db6837 channel_id:int available_min_id:int
+updateDialogUnreadMark#e16459c3 flags:int unread:flags.0?true peer:Object
+updateUserPinnedMessage#4c43da18 user_id:int id:int
+updateChatPinnedMessage#e10db349 chat_id:int id:int version:int
+updateMessagePoll#aca1657b flags:int poll_id:long poll:flags.0?Object results:Object
+updateChatDefaultBannedRights#54c01850 peer:Object default_banned_rights:Object version:int
+updateFolderPeers#19360dc0 folder_peers:Object pts:int pts_count:int
+updatePeerSettings#6a7e7366 peer:Object settings:Object
+updatePeerLocated#b4afcfb0 peers:Object
+updateNewScheduledMessage#39a51dfb message:Object
+updateDeleteScheduledMessages#90866cee peer:Object messages:Vector<int>
+updateTheme#8216fba3 theme:Object
+updateGeoLiveViewed#871fb939 peer:Object msg_id:int
+updateLoginToken#564fe691 
+updateMessagePollVote#24f40e77 poll_id:long peer:Object options:Vector<string> qts:int
+updatePhoneCallSignalingData#2661bf09 phone_call_id:long data:string
+updateChannelParticipant#65d2b464 flags:int channel_id:int date:int user_id:int prev_participant:flags.0?Object new_participant:flags.1?Object qts:int
+updateChatWaitingDialog#53852f4e flags:int chat_id:int inviter_id:int invited_id:int pts:int pts_count:int
+updateReadHistoryInboxWaitingGroup#6561ef5c peer:Object max_id:int still_unread_count:int pts:int pts_count:int
+updateDeleteWaitingApproveChat#957ee80f flags:int chat_id:int pts:int pts_count:int
+updateDeleteWaitingApproveChannel#a21ea82f flags:int channel_id:int pts:int pts_count:int
+updateToggleSlowMode#2a29a7da flags:int chat_id:int slowmode_seconds:int slowmode_next_send_date:int pts:int pts_count:int
+updateDoNotDisturbDialogs#17d27a92 flags:int do_not_disturb:flags.0?true peer:Object user_alias_id:flags.30?int
+updateProduct#d815994f media:Object
+updateChannelProduct#6f7a54ec channel_id:int media:Object
+updateProductOrder#6c34c09d media:Object
+updateChannelProductOrder#874efd24 channel_id:int media:Object
+updateChannelWaitingDialog#25852b4e flags:int channel_id:int inviter_id:int invited_id:int pts:int pts_count:int
+updateUserAliasCreated#8f4ea963 user_alias:Object pts:int pts_count:int
+updateDeletedAlias#3619d406 flags:int user_alias:Object list_peer_id_remove:flags.0?Vector<int> list_peer_remove:flags.1?Object
+updateDefaultAlias#fd989c22 user_alias:Object
+updateBlockAlias#c9b14ba7 flags:int user_alias:Object blocking:flags.0?true
+updatePrivacyAlias#ec926ca6 key:Object rules:Object user_alias_id:int
+updateActionSecureForDialog#26e5d7a8 flags:int chat_secure:flags.0?true peer:Object user_alias_id:flags.2?int pts:int pts_count:int
+updateShinkFlowSecureMessages#0ac56efa flags:int shrink_flow:flags.0?true security_group_id:int peer:Object user_alias_id:flags.1?int
+updateAnonymousForChat#26e5d7a9 flags:int anonymous:flags.0?int peer:Object pts:int pts_count:int
+updateSecureFolderPassword#bd693f82 password:string
+updateChangeSecureFolderPassword#46956e08 password:string
+updateDeleteSecureFolderPassword#c20c3750 
+updateAchivedSecureDialog#c1dc7540 flags:int achive_secure_dialog:flags.0?true peer:Object user_alias_id:flags.1?int pts:int pts_count:int
+updateSelfDestructionMessageDialog#e6fc0ec8 flags:int self_destruction_after_sent:flags.0?true self_destruction_after_read:flags.1?true time_destruction:int peer:Object user_alias_id:flags.2?int
+updateSelfDestructionMessageLayer129#99d5d377 flags:int self_destruction_after_sent:flags.0?true self_destruction_after_read:flags.1?true time_destruction:int peer:Object user_alias_id:flags.2?int self_destruction_only_me:flags.3?true pts:int pts_count:int
+updateDoNotDeleteDialog#45ec394e flags:int do_not_delete:flags.0?true peer:Object user_alias_id:flags.1?int
+updateDoNotDeleteChannelDialog#35aafb87 flags:int do_not_delete:flags.0?true peer:Object user_alias_id:flags.1?int
+updateResetSecureFolderPassword#79afd17b 
+updatePhoneRoomHistory#4177daba phone_room_history:Object pts:int pts_count:int
+updateDefaultAliasPrivateChat#103e4f3d flag:int alias_id:int
+updateWaitingDialog#1df530fb wait_dialog:Object
+updateDeletedDialog#5a8f7c73 peer:Object
+updateDeleteChatWaitingDialog#5125af4e flags:int chat_id:int pts:int pts_count:int
+updateDeleteChannelWaitingDialog#23452b4d flags:int channel_id:int pts:int pts_count:int
+updateWaitingApprove#9d93b06c flags:int chat_id:int list_userId_approve:Vector<int> pts:int pts_count:int
+updatePendingJoinRequests#7063c3db peer:Object requests_pending:int recent_requesters:Vector<int>
+updateHideFromMainScreen#0a33ed0e peer:Object
+updateHideActionChangeTitle#6cdf0aef peer:Object msg_id:int
+updateMessageDismissDraw#4e90bfd7 flags:int add_chat:flags.1?int create_chat:flags.2?int chat_mediate:flags.3?int chat_group_mediate:flags.4?int message_id:int pts:int pts_count:int
+updateQuickChatDialogs#730d3069 flags:int quick_chat:flags.0?true peer:Object
+updateAnonymousForChannel#6828ea91 flags:int anonymous:flags.0?int peer:Object pts:int pts_count:int
+updateOriginalMessagesConvo#46956e07 convo_id:int init_msg_id:int original_peer:Object
+updateOriginalMessagesConvoLayer111#46856e17 flags:int convo_id:int init_msg_id:int original_peer:Object from_alias_id:flags.0?int
+updateDiscussionCountOriginalMsg#46956e17 convo_id:int discussion_count:int
+updateDeleteOriginalMessagesConvo#ddf988c0 convo_id:int init_msg_id:int original_peer:Object
+updateUserNameForChat#a7332b84 flags:int chat_id:int username:string
+updateUserBannedViaLink#9563430a flags:int chat_id:int user_id:int performer_id:int banned:flags.0?true
+updateMessageReactions#3511c7c6 flags:int peer:Object msg_id:int reactions:Object user_alias_id:flags.1?int
+updateSecretArchive#7ef4b972 flags:int peer:Object
+updatePopupDialog#7992b9d8 flags:int peer:Object popup_dialog:flags.0?Object
+updateHideSecureGroupMessages#6f305bdf flag:int messages:Vector<int> pts:int pts_count:int peer:Object
+updateDefaultForwardMessages#554b200b flag:int alias_id:int
+updateWasShowToast#52939c04 peer:Object
+updateShowToMainScreen#d3d601fc peer:Object
+updateStickerSetsGroup#ab7f31fd chat_id:int
+updatePinnedChannelMessagesLayer129#8ef1b248 flags:int pinned:flags.0?true channel_id:int pts:int pts_count:int multiple_pinned_message_list:flags.1?Object
+updatePinnedMessages#ed85eab5 flags:int pinned:flags.0?true peer:Object pts:int pts_count:int multiple_pinned_message_list:flags.1?Object
+updateRefreshState#ea25ce7f 
+photoEmpty#2331b22d id:long
+photo#d07504a5 flags:int has_stickers:flags.0?true id:long access_hash:long file_reference:string date:int sizes:Object dc_id:int
+photoCdn#9288d199 id:long date:int link_cdn:string w:int h:int
+tokenForPart#203dadfe part_number:int presign_url:string
+completedPart#8201a0d3 part_number:int etag:string
+disableFeature#ae636f24 feature:string description:string
+photoSizeEmpty#0e17e23c type:string
+photoSize#77bfb61b type:string location:Object w:int h:int size:int
+photoCachedSize#e9a734fa type:string location:Object w:int h:int bytes:string
+photoStrippedSize#e0b0bc2e type:string bytes:string
+geoPointEmpty#1117dd5f 
+geoPoint#0296f104 long:double lat:double access_hash:long
+auth.sentCode#5e002502 flags:int type:Object phone_code_hash:string next_type:flags.1?Object timeout:flags.2?int
+auth.authorization#cd050916 flags:int tmp_sessions:flags.0?int user:Object
+auth.authorizationSignUpRequired#44747e9a flags:int terms_of_service:flags.0?Object
+auth.authorizationVietID#95e32f1a flags:int tmp_sessions:flags.0?int user:Object viva_session_id:string
+auth.exportedAuthorization#df969c2d id:int bytes:string
+inputNotifyPeer#b8bc5b0c peer:Object
+inputNotifyUsers#193b4417 
+inputNotifyChats#4a95e84e 
+inputNotifyBroadcasts#b1db7c7e 
+inputPeerNotifySettings#9c3d198e flags:int show_previews:flags.0?Object silent:flags.1?Object mute_until:flags.2?int sound:flags.3?string
+peerNotifySettings#af509d20 flags:int show_previews:flags.0?Object silent:flags.1?Object mute_until:flags.2?int sound:flags.3?string
+peerNotifySettingWithUser#a3ce7e45 flags:int user_id:int peer:Object
+peerSettings#818426cd flags:int report_spam:flags.0?true add_contact:flags.1?true block_contact:flags.2?true share_contact:flags.3?true need_contacts_exception:flags.4?true report_geo:flags.5?true
+wallPaper#a437c3ed id:long flags:int creator:flags.0?true default:flags.1?true pattern:flags.3?true dark:flags.4?true access_hash:long slug:string document:Object settings:flags.2?Object
+inputReportReasonOther#e1746d0a text:string
+inputReportReasonSpam#58dbcab8 
+inputReportReasonViolence#1e22c78d 
+inputReportReasonPornography#2e59d922 
+inputReportReasonChildAbuse#adf44ee3 
+inputReportReasonFake#f5ddd6e7 
+inputReportReasonIllegalDrugs#0a8eb2be 
+inputReportReasonPersonalDetails#9ec7863d 
+inputReportReasonCheating#54a057a7 
+userFullLayer105#edf17c12 flags:int blocked:flags.0?true phone_calls_available:flags.4?true phone_calls_private:flags.5?true can_pin_message:flags.7?true has_scheduled:flags.12?true user:Object about:flags.1?string settings:Object profile_photo:flags.2?Object notify_settings:Object bot_info:flags.3?Object pinned_msg_id:flags.6?int common_chats_count:int folder_id:flags.11?int
+userFull#8d529ae4 flags:int blocked:flags.0?true phone_calls_available:flags.4?true phone_calls_private:flags.5?true can_pin_message:flags.7?true has_scheduled:flags.12?true video_calls_available:flags.13?true user:Object about:flags.1?string settings:Object profile_photo:flags.2?Object notify_settings:Object bot_info:flags.3?Object pinned_msg_id:flags.6?int common_chats_count:int folder_id:flags.11?int bot_binding:flags.8?Object user_menu:flags.9?Object shop_full:flags.29?Object common_convos_count:int multiple_pinned_message:flags.30?Object
+contact#f911c994 user_id:int mutual:Object
+importedContact#d0028438 user_id:int client_id:long
+contactBlocked#561bc879 user_id:int date:int
+contactStatus#d3680c61 user_id:int status:Object
+contacts.contactsNotModified#b74ba9d2 
+contacts.contacts#eae87e42 contacts:Object saved_count:int users:Object
+contacts.contactsSlice#5c5e1912 count:int contacts:Object users:Object
+contacts.importedContacts#77d01c3b imported:Object popular_invites:Object retry_contacts:Vector<long> users:Object
+contacts.blocked#1c138d15 blocked:Object users:Object
+contacts.blockedSlice#900802a1 count:int blocked:Object users:Object
+messages.dialogs#15ba6c40 dialogs:Object messages:Object chats:Object users:Object
+messages.dialogsSlice#71e094f3 count:int dialogs:Object messages:Object chats:Object users:Object
+messages.dialogsNotModified#f0e3e596 count:int
+messages.messages#8c718e87 messages:Object chats:Object users:Object
+messages.messagesSlice#c8edce1e flags:int inexact:flags.1?true count:int next_rate:flags.0?int messages:Object chats:Object users:Object
+messages.channelMessages#99262e37 flags:int inexact:flags.1?true pts:int count:int messages:Object chats:Object users:Object
+messages.messagesNotModified#74535f21 count:int
+messages.chatInviteImporters#81b6b00a count:int importers:Object users:Object
+messages.chats#64ff9fd5 chats:Object
+messages.chatsSlice#9cd81144 count:int chats:Object
+messages.chatFull#e5d7d19c full_chat:Object chats:Object users:Object
+messages.affectedHistory#b45c69d1 pts:int pts_count:int offset:int
+messages.statisticLabelEntities#89cf6976 flags:int entities:flags.0?Object total:flags.1?int next_primary:flags.2?int next_secondary:flags.3?string
+messages.dialogFilters#2ad93719 flags:int tags_enabled:flags.0?true filters:Object
+inputMessagesFilterEmpty#57e2f66c 
+inputMessagesFilterPhotos#9609a51c 
+inputMessagesFilterVideo#9fc00e65 
+inputMessagesFilterPhotoVideo#56e9f0e4 
+inputMessagesFilterDocument#9eddf188 
+inputMessagesFilterUrl#7ef0dd87 
+inputMessagesFilterGif#ffc86587 
+inputMessagesFilterVoice#50f5c392 
+inputMessagesFilterMusic#3751b49e 
+inputMessagesFilterChatPhotos#3a20ecb8 
+inputMessagesFilterPhoneCalls#80c99768 flags:int missed:flags.0?true
+inputMessagesFilterRoundVoice#7a7c17a4 
+inputMessagesFilterRoundVideo#b549da53 
+inputMessagesFilterMyMentions#c1f8e69a 
+inputMessagesFilterGeo#e7026d0d 
+inputMessagesFilterContacts#e062db83 
+inputMessagesFilterPinned#1bb00451 
+waitingDialog#895ec9d3 state:int peer:Object
+inputProduct#ab7c20d3 id:long
+inputProductBySku#cd8a80fe sku_code:string
+inputProductByToken#2c3049de id:long token:string
+inputProductOrder#ebe7ac06 id:long token:string
+listProducts#70de5f86 products:Object
+listProductsSlice#ae9613b2 products:Object
+chatListWaitApprove#6eff849d flags:int chat_id:int list_userId_approve:Vector<int> users:Object
+updates.state#a56c2a3e pts:int qts:int date:int seq:int unread_count:int
+updates.differenceEmpty#5d75a138 date:int seq:int
+updates.difference#00f49ca0 new_messages:Object new_encrypted_messages:Object other_updates:Object chats:Object users:Object state:Object
+updates.differenceSlice#a8fb1981 new_messages:Object new_encrypted_messages:Object other_updates:Object chats:Object users:Object intermediate_state:Object
+updates.differenceTooLong#4afe8f6d pts:int
+updatesTooLong#e317af7e 
+updateShortMessage#914fbf11 flags:int out:flags.1?true mentioned:flags.4?true media_unread:flags.5?true silent:flags.13?true id:int user_id:int message:string pts:int pts_count:int date:int fwd_from:flags.2?Object via_bot_id:flags.11?int reply_to_msg_id:flags.3?int entities:flags.7?Object off_noti_local:flags.20?true
+updateShortChatMessage#16812688 flags:int out:flags.1?true mentioned:flags.4?true media_unread:flags.5?true silent:flags.13?true id:int from_id:int chat_id:int message:string pts:int pts_count:int date:int fwd_from:flags.2?Object via_bot_id:flags.11?int reply_to_msg_id:flags.3?int entities:flags.7?Object off_noti_local:flags.20?true
+updateShort#78d4dec1 update:Object date:int
+updatesCombined#725b04c3 updates:Object users:Object chats:Object date:int seq_start:int seq:int
+updates#74ae4240 updates:Object users:Object chats:Object date:int seq:int
+updateShortSentMessage#11f1331c flags:int out:flags.1?true id:int pts:int pts_count:int date:int media:flags.9?Object entities:flags.7?Object
+photos.photos#8dca6aa5 photos:Object users:Object
+photos.photosSlice#15051f54 count:int photos:Object users:Object
+photos.photo#20212ca8 photo:Object users:Object
+upload.file#096a18d5 type:Object mtime:int bytes:string
+upload.fileCdnRedirect#f18cda44 dc_id:int file_token:string encryption_key:string encryption_iv:string file_hashes:Object
+dcOption#18b7a10d flags:int ipv6:flags.0?true media_only:flags.1?true tcpo_only:flags.2?true cdn:flags.3?true static:flags.4?true id:int ip_address:string port:int secret:flags.10?string
+config#330b4067 flags:int phonecalls_enabled:flags.1?true default_p2p_contacts:flags.3?true preload_featured_stickers:flags.4?true ignore_phone_entities:flags.5?true revoke_pm_inbox:flags.6?true blocked_mode:flags.8?true pfs_enabled:flags.13?true date:int expires:int test_mode:Object this_dc:int dc_options:Object dc_txt_domain_name:string chat_size_max:int megagroup_size_max:int forwarded_count_max:int online_update_period_ms:int offline_blur_timeout_ms:int offline_idle_timeout_ms:int online_cloud_timeout_ms:int notify_cloud_delay_ms:int notify_default_delay_ms:int push_chat_period_ms:int push_chat_limit:int saved_gifs_limit:int edit_time_limit:int revoke_time_limit:int revoke_pm_time_limit:int rating_e_decay:int stickers_recent_limit:int stickers_faved_limit:int channels_read_media_period:int tmp_sessions:flags.0?int pinned_dialogs_count_max:int pinned_infolder_count_max:int call_receive_timeout_ms:int call_ring_timeout_ms:int call_connect_timeout_ms:int call_packet_timeout_ms:int me_url_prefix:string autoupdate_url_prefix:flags.7?string gif_search_username:flags.9?string venue_search_username:flags.10?string img_search_username:flags.11?string static_maps_provider:flags.12?string caption_length_max:int message_length_max:int webfile_dc_id:int suggested_lang_code:flags.2?string lang_pack_version:flags.2?int base_lang_pack_version:flags.2?int disable_feature:Object max_size_for_single_upload_mobile:int max_size_for_single_upload_other:int max_size_image:int max_size_file:int list_api_id_block:flags.29?Vector<int> alias_url_prefix:flags.30?string
+nearestDc#8e1a1775 country:string this_dc:int nearest_dc:int
+help.appUpdate#1da7158f flags:int popup:flags.0?true id:int version:string text:string entities:Object document:flags.1?Object url:flags.2?string force_update:flags.29?true
+help.noAppUpdate#c45a6536 
+help.inviteText#18cb9f78 message:string
+encryptedChatEmpty#ab7ec0a0 id:int
+encryptedChatWaiting#3bf703dc id:int access_hash:long date:int admin_id:int participant_id:int
+encryptedChatRequested#c878527e id:int access_hash:long date:int admin_id:int participant_id:int g_a:string
+encryptedChat#fa56ce36 id:int access_hash:long date:int admin_id:int participant_id:int g_a_or_b:string key_fingerprint:long
+encryptedChatDiscarded#13d6dd27 id:int
+inputEncryptedChat#f141b5e1 chat_id:int access_hash:long
+encryptedFileEmpty#c21f497e 
+encryptedFile#4a70994c id:long access_hash:long size:int dc_id:int key_fingerprint:int
+inputEncryptedFileEmpty#1837c364 
+inputEncryptedFileUploaded#64bd0306 id:long parts:int md5_checksum:string key_fingerprint:int
+inputEncryptedFile#5a17b5e5 id:long access_hash:long
+inputEncryptedFileBigUploaded#2dc173c8 id:long parts:int key_fingerprint:int
+encryptedMessage#ed18c118 random_id:long chat_id:int date:int bytes:string file:Object
+encryptedMessageService#23734b06 random_id:long chat_id:int date:int bytes:string
+messages.dhConfigNotModified#c0e24635 random:string
+messages.dhConfig#2c221edd g:int p:string version:int random:string
+messages.sentEncryptedMessage#560f8935 date:int
+messages.sentEncryptedFile#9493ff32 date:int file:Object
+inputDocumentEmpty#72f0eaae 
+inputDocument#1abfb575 id:long access_hash:long file_reference:string
+documentEmpty#36f8c871 id:long
+documentCDN#87232bc6 id:long access_hash:long date:int mime_type:string size:int thumb_cdn:string dc_id:int version:int attributes:Object link_cdn:string
+document#9ba29cc1 flags:int id:long access_hash:long file_reference:string date:int mime_type:string size:int thumbs:flags.0?Object dc_id:int attributes:Object
+help.support#17c6b5f6 phone_number:string user:Object
+notifyPeer#9fd40bd8 peer:Object
+notifyUsers#b4c83b4c 
+notifyChats#c007cec3 
+notifyBroadcasts#d612e8ef 
+sendMessageTypingAction#16bf744e 
+sendMessageCancelAction#fd5ec8f5 
+sendMessageRecordVideoAction#a187d66f 
+sendMessageUploadVideoAction#e9763aec progress:int
+sendMessageRecordAudioAction#d52f73f7 
+sendMessageUploadAudioAction#f351d7ab progress:int
+sendMessageUploadPhotoAction#d1d34a26 progress:int
+sendMessageUploadDocumentAction#aa0cd9e4 progress:int
+sendMessageGeoLocationAction#176f8ba1 
+sendMessageChooseContactAction#628cbc6f 
+sendMessageGamePlayAction#dd6a8f48 
+sendMessageRecordRoundAction#88f27fbc 
+sendMessageUploadRoundAction#243e1c66 progress:int
+contacts.found#b3134d9d my_results:Object results:Object chats:Object users:Object suggest:Object
+inputPrivacyKeyStatusTimestamp#4f96cb18 
+inputPrivacyKeyChatInvite#bdfb0426 
+inputPrivacyKeyPhoneCall#fabadc5f 
+inputPrivacyKeyPhoneP2P#db9e70d2 
+inputPrivacyKeyForwards#a4dd4c08 
+inputPrivacyKeyProfilePhoto#5719bacc 
+inputPrivacyKeyPhoneNumber#0352dafa 
+inputPrivacyKeyUserName#f8798335 
+inputPrivacyKeyAddedByPhone#d1219bdd 
+inputPrivacyKeyShareOutSize#81b89540 
+inputPrivacyKeyShowNameWithStranger#cf8c671b 
+inputPrivacyKeyInbox#65087bbd 
+inputPrivacyKeyTagUsername#282c0e70 
+inputPrivacy#a7ad5df4 key:Object rules:Object
+secureFolderPassword#feba82f4 password:string
+secureFolderPasswordEmpty#cf59f32d 
+flowStatus#0bef682e flags:int shrink_flow:flags.0?true security_group_id:int peer:Object user_alias_id:flags.1?int
+privacyKeyStatusTimestamp#bc2eab30 
+privacyKeyChatInvite#500e6dfa 
+privacyKeyPhoneCall#3d662b7b 
+privacyKeyPhoneP2P#39491cc8 
+privacyKeyForwards#69ec56a3 
+privacyKeyProfilePhoto#96151fed 
+privacyKeyPhoneNumber#d19ae46d 
+privacyKeyUserName#18ac6a32 
+privacyKeyAddedByPhone#42ffd42b 
+privacyKeyShareOutSize#ec91db7a 
+privacyKeyInbox#2da7e5bd 
+privacyKeyTagUsername#5d7e8ac7 
+privacyKeyShowNameWithStranger#6462d650 
+inputPrivacyValueAllowContacts#0d09e07b 
+inputPrivacyValueAllowAll#184b35ce 
+inputPrivacyValueAllowUsers#131cc67f users:Object
+inputPrivacyValueDisallowContacts#0ba52007 
+inputPrivacyValueDisallowAll#d66b66c9 
+inputPrivacyValueDisallowUsers#90110467 users:Object
+inputPrivacyValueAllowChatParticipants#4c81c1ba chats:Vector<int>
+inputPrivacyValueDisallowChatParticipants#d82363af chats:Vector<int>
+privacyRulesWithKey#50a04e54 key:Object rules:Object chats:Object users:Object
+accountPrivacyListRulesWithID#7b8f4264 user_id:int list_rules:Object
+resultUsersGetListAliasWithPrivacy#8a7728fd data1:Object data2:Object
+privacyValueAllowContacts#fffe1bac 
+privacyValueAllowAll#65427b82 
+privacyValueAllowUsers#4d5bbe0c users:Vector<int>
+privacyValueDisallowContacts#f888fa1a 
+privacyValueDisallowAll#8b73e763 
+privacyValueDisallowUsers#0c7f49b7 users:Vector<int>
+privacyValueAllowChatParticipants#18be796b chats:Vector<int>
+privacyValueDisallowChatParticipants#acae0690 chats:Vector<int>
+account.privacyRules#50a04e45 rules:Object chats:Object users:Object
+accountDaysTTL#b8d0afdf days:int
+documentAttributeImageSize#6c37c15c w:int h:int
+documentAttributeAnimated#11b58939 
+documentAttributeSticker#6319d612 flags:int mask:flags.1?true alt:string stickerset:Object mask_coords:flags.0?Object voice:flags.2?true
+documentAttributeVideo#0ef02ce6 flags:int round_message:flags.0?true supports_streaming:flags.1?true duration:int w:int h:int
+documentAttributeAudio#9852f9c6 flags:int voice:flags.10?true duration:int title:flags.0?string performer:flags.1?string waveform:flags.2?string
+documentAttributeFilename#15590068 file_name:string
+documentAttributeHasStickers#9801d2f7 
+documentAttributeRoomCall#eb6f8a6f flags:int room_call_id:long room_type:Object ever_joined_ids:flags.0?Vector<int> admin_id:int title:flags.1?string
+documentAttributeConvo#95b7d379 peer_id:Object
+inputInitConvo#982f6119 flags:int from_peer:Object id:Vector<int> random_id:Vector<long> from_alias_id:flags.0?int
+messageConvoHeader#559ebe62 flags:int date:int from_peer:Object from_msg_id:int
+messages.stickersNotModified#f1749a22 
+messages.stickers#e4599bbd hash:int stickers:Object
+stickerPack#12b299d4 emoticon:string documents:Vector<long>
+stickerPackWithVoice#834d1073 flags:int emoticon:string documents:Vector<long> voice:long
+stickerPackWaiting#0aeae77b flags:int emoticon:string documents:Vector<long> voice:flags.0?long creator_id:int
+stickerUserWaiting#1b2fb2d2 user_id:int sticker_packs:Object documents:Object
+messages.allStickersNotModified#e86602c3 
+messages.allStickers#edfd405f hash:int sets:Object
+messages.affectedMessages#84d19185 pts:int pts_count:int
+messages.messagesAsPostLink#384f4514 link:string
+webPageEmpty#eb1477e8 id:long
+webPagePending#c586da1c id:long date:int
+webPage#fa64e172 flags:int id:long url:string display_url:string hash:int type:flags.0?string site_name:flags.1?string title:flags.2?string description:flags.3?string photo:flags.4?Object embed_url:flags.5?string embed_type:flags.5?string embed_width:flags.6?int embed_height:flags.6?int duration:flags.7?int author:flags.8?string document:flags.9?Object documents:flags.11?Object cached_page:flags.10?Object
+webPageNotModified#85849473 
+authorization#ad01d61d flags:int current:flags.0?true official_app:flags.1?true password_pending:flags.2?true hash:long device_model:string platform:string system_version:string api_id:int app_name:string app_version:string date_created:int date_active:int ip:string country:string region:string
+account.authorizations#1250abde authorizations:Object
+account.password#ad2641f8 flags:int has_recovery:flags.0?true has_secure_values:flags.1?true has_password:flags.2?true current_algo:flags.2?Object srp_B:flags.2?string srp_id:flags.2?long hint:flags.3?string email_unconfirmed_pattern:flags.4?string new_algo:Object new_secure_algo:Object secure_random:string
+account.passwordSettings#9a5c33e5 flags:int email:flags.0?string secure_settings:flags.1?Object
+account.passwordInputSettings#c23727c9 flags:int new_algo:flags.0?Object new_password_hash:flags.0?string hint:flags.0?string email:flags.1?string new_secure_settings:flags.2?Object
+auth.passwordRecovery#137948a5 email_pattern:string
+receivedNotifyMessage#a384b779 id:int flags:int
+chatInviteEmpty#69df3769 
+chatInviteExported#6e24fc9d flags:int revoked:flags.0?true permanent:flags.5?true link:string admin_id:int date:int start_date:flags.4?int expire_date:flags.1?int usage_limit:flags.2?int usage:flags.3?int
+exportedChatInvites#bdc62dcc count:int invites:Object users:Object
+chatInviteAlready#5a686d7c chat:Object
+chatInviteAlreadyLayer129#87e2b63e flags:int chat:Object participants:flags.4?Object
+chatInvite#dfc2f58e flags:int channel:flags.0?true broadcast:flags.1?true public:flags.2?true megagroup:flags.3?true title:string photo:Object participants_count:int participants:flags.4?Object is_convo:flags.5?true is_private_chat:flags.6?true
+chatInvitePeek#61695cb0 chat:Object expires:int
+chatInviteImporter#8c5adfd9 flags:int requested:flags.0?true via_chatlist:flags.3?true user_id:int date:int about:flags.2?string approved_by:flags.1?int
+inputStickerSetEmpty#ffb62b95 
+inputStickerSetID#9de7a269 id:long access_hash:long
+inputStickerSetShortName#861cc8a0 short_name:string
+inputStickerSetAnimatedEmoji#028703c8 
+inputStickerSetDice#e67f520e emoticon:string
+inputStickerSetChat#62d25c9a flags:int peer:Object
+stickerSet#eeb46f27 flags:int installed_date:flags.0?int archived:flags.1?true official:flags.2?true masks:flags.3?true id:long access_hash:long title:string short_name:string thumb:flags.4?Object thumb_dc_id:flags.4?int animated:flags.5?true count:int hash:int voice:flags.6?true show_author:flags.7?true author:flags.7?Object allow_add_sticker:flags.9?true allow_share:flags.10?true type:flags.11?int is_creator:flags.12?true chat_id:flags.13?int waiting_pack_amount:flags.14?int author_title:flags.15?string
+stickerSetCDN#1ae82c01 flags:int installed_date:flags.0?int archived:flags.1?true official:flags.2?true masks:flags.3?true id:long access_hash:long title:string short_name:string thumb_cdn:string animated:flags.5?true count:int hash:int show_author:flags.7?true author:flags.7?Object allow_add_sticker:flags.9?true allow_share:flags.10?true type:flags.11?int is_creator:flags.12?true chat_id:flags.13?int waiting_pack_amount:flags.14?int author_title:flags.15?string
+messages.stickerSet#b60a24a6 set:Object packs:Object documents:Object
+botCommand#c27ac8c7 command:string description:string
+botInfo#98e81d3a user_id:int description:string commands:Object
+keyboardButton#a2fa4880 text:string
+keyboardButtonUrl#258aff05 text:string url:string
+keyboardButtonCallback#683a5e46 text:string data:string
+keyboardButtonRequestPhone#b16a6c29 text:string
+keyboardButtonRequestGeoLocation#fc796b3f text:string
+keyboardButtonSwitchInline#0568a748 flags:int same_peer:flags.0?true text:string query:string
+keyboardButtonGame#50f41ccf text:string
+keyboardButtonBuy#afd93fbb text:string
+keyboardButtonUrlAuth#10b78d29 flags:int text:string fwd_text:flags.0?string url:string button_id:int
+inputKeyboardButtonUrlAuth#d02e7fd4 flags:int request_write_access:flags.0?true text:string fwd_text:flags.1?string url:string bot:Object
+keyboardButtonRequestPoll#bbc7515d flags:int quiz:flags.0?Object text:string
+keyboardButtonCallbackMessage#4ad54624 flags:int users_hidden:flags.0?Vector<int> text:string data:string
+keyboardButtonWebView#80bc2979 text:string url:string
+keyboardButtonRow#77608b83 buttons:Object
+replyKeyboardHide#a03e5b85 flags:int selective:flags.2?true
+replyKeyboardForceReply#f4108aa0 flags:int single_use:flags.1?true selective:flags.2?true
+replyKeyboardMarkup#3502758c flags:int resize:flags.0?true single_use:flags.1?true selective:flags.2?true rows:Object
+replyInlineMarkup#48a30254 rows:Object
+messageEntityUnknown#bb92ba95 offset:int length:int
+messageEntityMention#fa04579d offset:int length:int
+messageEntityHashtag#6f635b0d offset:int length:int
+messageEntityBotCommand#6cef8ac7 offset:int length:int
+messageEntityUrl#6ed02538 offset:int length:int
+messageEntityEmail#64e475c2 offset:int length:int
+messageEntityBold#bd610bc9 offset:int length:int
+messageEntityItalic#826f8b60 offset:int length:int
+messageEntityCode#28a20571 offset:int length:int
+messageEntityPre#73924be0 offset:int length:int language:string
+messageEntityTextUrl#76a6d327 offset:int length:int url:string
+messageEntityMentionName#352dca58 offset:int length:int user_id:int
+messageEntityMentionAll#c8494ec4 flags:int is_show:flags.0?true offset:int length:int
+inputMessageEntityMentionName#208e68c9 offset:int length:int user_id:Object
+messageEntityPhone#9b69e34b offset:int length:int
+messageEntityCashtag#4c4e743f offset:int length:int
+messageEntityUnderline#9c4e7e8b offset:int length:int
+messageEntityStrike#bf0693d4 offset:int length:int
+messageEntityBlockquote#020df5d0 offset:int length:int
+messageEntityBankCard#761e6af4 offset:int length:int
+messageEntityDrawMessage#e78c7fe0 flags:int add_chat:flags.1?int create_chat:flags.2?int chat_mediate:flags.3?int chat_group_mediate:flags.4?int list_user_id:flags.5?Vector<int>
+messageEntityLabelMessage#129f6c44 flags:int labels:flags.0?Vector<string>
+messageLabelEntity#85ee56fe label:string total:int
+inputChannelEmpty#ee8c1e86 
+inputChannel#afeb712e channel_id:int access_hash:long type:int board:string
+inputChannelFromMessage#2a286531 peer:Object msg_id:int channel_id:int
+contacts.resolvedPeer#7f077ad9 peer:Object chats:Object users:Object
+messageRange#0ae30253 min_id:int max_id:int
+updates.channelDifferenceEmpty#3e11affb flags:int final:flags.0?true pts:int timeout:flags.1?int
+updates.channelDifferenceTooLong#a4bcc6fe flags:int final:flags.0?true timeout:flags.1?int dialog:Object messages:Object chats:Object users:Object
+updates.channelDifference#2064674e flags:int final:flags.0?true pts:int timeout:flags.1?int new_messages:Object other_updates:Object chats:Object users:Object
+channelMessagesFilterEmpty#94d42ee7 
+channelMessagesFilter#cd77d957 flags:int exclude_new_messages:flags.1?true ranges:Object
+channelParticipant#15ebac1d user_id:int date:int
+channelParticipantSelf#a3289a6d user_id:int inviter_id:int date:int
+channelParticipantCreator#808d15a4 flags:int user_id:int rank:flags.0?string
+channelParticipantAdmin#ccbebbaf flags:int can_edit:flags.0?true self:flags.1?true user_id:int inviter_id:flags.1?int promoted_by:int date:int admin_rights:Object rank:flags.2?string
+channelParticipantBanned#1c0facaf flags:int left:flags.0?true user_id:int kicked_by:int date:int banned_rights:Object
+channelParticipantsRecent#de3f3c79 
+channelParticipantsAdmins#b4608969 
+channelParticipantsKicked#a3b54985 q:string
+channelParticipantsBots#b0d1865b 
+channelParticipantsBanned#1427a5e1 q:string
+channelParticipantsSearch#0656ac4b q:string
+channelParticipantsContacts#bb6ae88d q:string
+channels.channelParticipants#f56ee2a8 count:int participants:Object users:Object
+channels.channelParticipantsNotModified#f0173fe9 
+channels.channelParticipant#d0d9b163 participant:Object users:Object
+help.termsOfService#780a0310 flags:int popup:flags.0?true id:Object text:string entities:Object min_age_confirm:flags.1?int
+messages.savedGifsNotModified#e8025ca2 
+messages.savedGifs#2e0709a5 hash:int gifs:Object
+inputBotInlineMessageMediaAuto#3380c786 flags:int message:string entities:flags.1?Object reply_markup:flags.2?Object
+inputBotInlineMessageText#3dcd7a87 flags:int no_webpage:flags.0?true message:string entities:flags.1?Object reply_markup:flags.2?Object
+inputBotInlineMessageMediaGeo#c1b15d65 flags:int geo_point:Object period:int reply_markup:flags.2?Object
+inputBotInlineMessageMediaVenue#417bbf11 flags:int geo_point:Object title:string address:string provider:string venue_id:string venue_type:string reply_markup:flags.2?Object
+inputBotInlineMessageMediaContact#a6edbffd flags:int phone_number:string first_name:string last_name:string vcard:string reply_markup:flags.2?Object
+inputBotInlineMessageGame#4b425864 flags:int reply_markup:flags.2?Object
+inputBotInlineResult#88bf9319 flags:int id:string type:string title:flags.1?string description:flags.2?string url:flags.3?string thumb:flags.4?Object content:flags.5?Object send_message:Object
+inputBotInlineResultPhoto#a8d864a7 id:string type:string photo:Object send_message:Object
+inputBotInlineResultDocument#fff8fdc4 flags:int id:string type:string title:flags.1?string description:flags.2?string document:Object send_message:Object
+inputBotInlineResultGame#4fa417f2 id:string short_name:string send_message:Object
+botInlineMessageMediaAuto#764cf810 flags:int message:string entities:flags.1?Object reply_markup:flags.2?Object
+botInlineMessageText#8c7f65e2 flags:int no_webpage:flags.0?true message:string entities:flags.1?Object reply_markup:flags.2?Object
+botInlineMessageMediaGeo#b722de65 flags:int geo:Object period:int reply_markup:flags.2?Object
+botInlineMessageMediaVenue#8a86659c flags:int geo:Object title:string address:string provider:string venue_id:string venue_type:string reply_markup:flags.2?Object
+botInlineMessageMediaContact#18d1cdc2 flags:int phone_number:string first_name:string last_name:string vcard:string reply_markup:flags.2?Object
+botInlineResult#11965f3a flags:int id:string type:string title:flags.1?string description:flags.2?string url:flags.3?string thumb:flags.4?Object content:flags.5?Object send_message:Object
+botInlineMediaResult#17db940b flags:int id:string type:string photo:flags.0?Object document:flags.1?Object title:flags.2?string description:flags.3?string send_message:Object
+messages.botResults#947ca848 flags:int gallery:flags.0?true query_id:long next_offset:flags.1?string switch_pm:flags.2?Object results:Object cache_time:int users:Object
+exportedMessageLink#5dab1af4 link:string html:string
+messageFwdHeader#ec338270 flags:int from_id:flags.0?int from_name:flags.5?string date:int channel_id:flags.1?int channel_post:flags.2?int post_author:flags.3?string saved_from_peer:flags.4?Object saved_from_msg_id:flags.4?int
+auth.codeTypeSms#72a3158c 
+auth.codeTypeCall#741cd3e3 
+auth.codeTypeFlashCall#226ccefb 
+auth.sentCodeTypeApp#3dbb5986 length:int
+auth.sentCodeTypeSms#c000bba2 length:int
+auth.sentCodeTypeCall#5353e5a7 length:int
+auth.sentCodeTypeFlashCall#ab03c6d9 pattern:string
+messages.botCallbackAnswer#36585ea4 flags:int alert:flags.1?true has_url:flags.3?true native_ui:flags.4?true message:flags.0?string url:flags.2?string cache_time:int
+messageEditData#26b5dde6 flags:int caption:flags.0?true
+inputBotInlineMessageID#890c3d89 dc_id:int id:long access_hash:long
+inlineBotSwitchPM#3c20629f text:string start_param:string
+messages.peerDialogs#3371c354 dialogs:Object messages:Object chats:Object users:Object state:Object
+topPeer#edcdc05b peer:Object rating:double
+topPeerCategoryBotsPM#ab661b5b 
+topPeerCategoryBotsInline#148677e2 
+topPeerCategoryCorrespondents#0637b7ed 
+topPeerCategoryGroups#bd17a14a 
+topPeerCategoryChannels#161d9628 
+topPeerCategoryPhoneCalls#1e76a78c 
+topPeerCategoryForwardUsers#a8406ca9 
+topPeerCategoryForwardChats#fbeec0f0 
+topPeerCategoryPeers#fb834291 category:Object count:int peers:Object
+contacts.topPeersNotModified#de266ef5 
+contacts.topPeers#70b772a8 categories:Object chats:Object users:Object
+contacts.topPeersDisabled#b52c939d 
+draftMessageEmpty#1b0c841a flags:int date:flags.0?int
+draftMessage#fd8e711f flags:int no_webpage:flags.1?true reply_to_msg_id:flags.0?int message:string entities:flags.3?Object date:int
+messages.featuredStickersNotModified#04ede3cf 
+messages.featuredStickers#f89d88e5 hash:int sets:Object unread:Vector<long>
+messages.recentStickersNotModified#0b17f890 
+messages.recentStickers#22f3afb3 hash:int packs:Object stickers:Object dates:Vector<int>
+messages.archivedStickers#4fcba9c8 count:int sets:Object
+messages.stickerSetInstallResultSuccess#38641628 
+messages.stickerSetInstallResultArchive#35e410a8 sets:Object
+stickerSetCovered#6410a5d2 set:Object cover:Object
+stickerSetMultiCovered#3407e51b set:Object covers:Object
+maskCoords#aed6dbb2 n:int x:double y:double zoom:double
+inputStickeredMediaPhoto#4a992157 id:Object
+inputStickeredMediaDocument#0438865b id:Object
+game#bdf9653b flags:int id:long access_hash:long short_name:string title:string description:string photo:Object document:flags.0?Object
+inputGameID#032c3e77 id:long access_hash:long
+inputGameShortName#c331e80a bot_id:Object short_name:string
+highScore#58fffcd0 pos:int user_id:int score:int
+messages.highScores#9a3bfd99 scores:Object users:Object
+textEmpty#dc3d824f 
+textPlain#744694e0 text:string
+textBold#6724abc4 text:Object
+textItalic#d912a59c text:Object
+textUnderline#c12622c4 text:Object
+textStrike#9bf8bb95 text:Object
+textFixed#6c3f19b9 text:Object
+textUrl#3c2884c1 text:Object url:string webpage_id:long
+textEmail#de5a0dd6 text:Object email:string
+textConcat#7e6260d7 texts:Object
+textSubscript#ed6a8504 text:Object
+textSuperscript#c7fb5e01 text:Object
+textMarked#034b8621 text:Object
+textPhone#1ccb966a text:Object phone:string
+textImage#081ccf4f document_id:long w:int h:int
+textAnchor#35553762 text:Object name:string
+textWithEntities#751f3146 text:string entities:Object
+pageBlockUnsupported#13567e8a 
+pageBlockTitle#70abc3fd text:Object
+pageBlockSubtitle#8ffa9a1f text:Object
+pageBlockAuthorDate#baafe5e0 author:Object published_date:int
+pageBlockHeader#bfd064ec text:Object
+pageBlockSubheader#f12bb6e1 text:Object
+pageBlockParagraph#467a0766 text:Object
+pageBlockPreformatted#c070d93e text:Object language:string
+pageBlockFooter#48870999 text:Object
+pageBlockDivider#db20b188 
+pageBlockAnchor#ce0d37b0 name:string
+pageBlockList#e4e88011 items:Object
+pageBlockBlockquote#263d7c26 text:Object caption:Object
+pageBlockPullquote#4f4456d3 text:Object caption:Object
+pageBlockPhoto#1759c560 flags:int photo_id:long caption:Object url:flags.0?string webpage_id:flags.0?long
+pageBlockVideo#7c8fe7b6 flags:int autoplay:flags.0?true loop:flags.1?true video_id:long caption:Object
+pageBlockCover#39f23300 cover:Object
+pageBlockEmbed#a8718dc5 flags:int full_width:flags.0?true allow_scrolling:flags.3?true url:flags.1?string html:flags.2?string poster_photo_id:flags.4?long w:flags.5?int h:flags.5?int caption:Object
+pageBlockEmbedPost#f259a80b url:string webpage_id:long author_photo_id:long author:string date:int blocks:Object caption:Object
+pageBlockCollage#65a0fa4d items:Object caption:Object
+pageBlockSlideshow#031f9590 items:Object caption:Object
+pageBlockChannel#ef1751b5 channel:Object
+pageBlockAudio#804361ea audio_id:long caption:Object
+pageBlockKicker#1e148390 text:Object
+pageBlockTable#bf4dea82 flags:int bordered:flags.0?true striped:flags.1?true title:Object rows:Object
+pageBlockOrderedList#9a8ae1e1 items:Object
+pageBlockDetails#76768bed flags:int open:flags.0?true blocks:Object title:Object
+pageBlockRelatedArticles#16115a96 title:Object articles:Object
+pageBlockMap#a44f3ef6 geo:Object zoom:int w:int h:int caption:Object
+phoneCallDiscardReasonMissed#85e42301 
+phoneCallDiscardReasonDisconnect#e095c1a0 
+phoneCallDiscardReasonHangup#57adc690 
+phoneCallDiscardReasonBusy#faf7e8c9 
+phoneCallDiscardReasonCancel#48361a87 
+dataJSON#7d748d04 data:string
+labeledPrice#cb296bf8 label:string amount:long
+invoice#c30aa358 flags:int test:flags.0?true name_requested:flags.1?true phone_requested:flags.2?true email_requested:flags.3?true shipping_address_requested:flags.4?true flexible:flags.5?true phone_to_provider:flags.6?true email_to_provider:flags.7?true currency:string prices:Object
+paymentCharge#ea02c27e id:string provider_charge_id:string
+postAddress#1e8caaeb street_line1:string street_line2:string city:string state:string country_iso2:string post_code:string
+paymentRequestedInfo#909c3f94 flags:int name:flags.0?string phone:flags.1?string email:flags.2?string shipping_address:flags.3?Object
+paymentSavedCredentialsCard#cdc27a1f id:string title:string
+webDocument#1c570ed1 url:string access_hash:long size:int mime_type:string attributes:Object
+webDocumentNoProxy#f9c8bcc6 url:string size:int mime_type:string attributes:Object
+inputWebDocument#9bed434d url:string size:int mime_type:string attributes:Object
+inputWebFileLocation#c239d686 url:string access_hash:long
+inputWebFileGeoPointLocation#9f2221c9 geo_point:Object access_hash:long w:int h:int zoom:int scale:int
+upload.webFile#21e753bc size:int mime_type:string file_type:Object mtime:int bytes:string
+payments.paymentForm#3f56aea3 flags:int can_save_credentials:flags.2?true password_missing:flags.3?true bot_id:int invoice:Object provider_id:int url:string native_provider:flags.4?string native_params:flags.4?Object saved_info:flags.0?Object saved_credentials:flags.1?Object users:Object
+payments.validatedRequestedInfo#d1451883 flags:int id:flags.0?string shipping_options:flags.1?Object
+payments.paymentResult#4e5f810d updates:Object
+payments.paymentVerificationNeeded#d8411139 url:string
+payments.paymentReceipt#500911e1 flags:int date:int bot_id:int invoice:Object provider_id:int info:flags.0?Object shipping:flags.1?Object currency:string total_amount:long credentials_title:string users:Object
+payments.savedInfo#fb8fe43c flags:int has_saved_credentials:flags.1?true saved_info:flags.0?Object
+inputPaymentCredentialsSaved#c10eb2cf id:string tmp_password:string
+inputPaymentCredentials#3417d728 flags:int save:flags.0?true data:Object
+inputPaymentCredentialsApplePay#0aa1c39f payment_data:Object
+inputPaymentCredentialsAndroidPay#ca05d50e payment_token:Object google_transaction_id:string
+account.tmpPassword#db64fd34 tmp_password:string valid_until:int
+shippingOption#b6213cdf id:string title:string prices:Object
+inputStickerSetItem#ffa0a496 flags:int document:Object emoji:string mask_coords:flags.0?Object
+inputStickerSetItemUploaded#50aa5436 flags:int document:Object emoji:string voice:flags.1?Object voice_attribute:flags.1?Object
+inputRoomCall#fc797395 flags:int id:long type:flags.3?Object admin_id:flags.0?int title:flags.1?string start_time:flags.2?int sid:flags.4?string
+phoneRoomEmpty#b75619d5 input_room_call:Object
+phoneRoomError#5b0e85da flags:int input_room_call:Object version:flags.0?int error:string invitee_user_id:flags.1?int
+phoneRoom#8f2d9545 flags:int input_room_call:Object state:Object user_id:int ovc_room_id:string url:string
+phoneRoomCreated#627c93d7 flags:int input_room_call:Object user_id:int video:flags.3?true recording:flags.4?true
+phoneRoomInvited#db71bec9 flags:int input_room_call:Object state:Object inviter_user_id:int invitee_user_id:int invitee_owner_user_id:int
+phoneRoomJoined#2d5393d0 flags:int input_room_call:Object version:flags.0?int user_id:int user_video:flags.1?true recording:flags.4?true
+phoneRoomDiscarded#59b60d7d flags:int input_room_call:Object state:Object reason:flags.1?Object duration:flags.2?int user_id:int
+phoneRoomState#cbf43926 flags:int input_room_call:Object version:flags.0?int user_id:flags.1?int muted:flags.2?Object has_video:flags.3?Object call_has_recording:flags.4?Object call_changed_title:flags.5?string call_changed_admin:flags.6?int start_time:flags.7?int
+phoneRoomInfo#629415d2 flags:int input_room_call:Object version:flags.0?int participants_count:int video:flags.3?true recording:flags.4?true
+phoneRoomLeft#8d229b0a flags:int input_room_call:Object version:flags.0?int user_id:int
+phoneRoomParticipantRemoved#1550e0e7 flags:int input_room_call:Object version:flags.0?int user_id:int
+phoneCallEmpty#5366c915 id:long
+phoneRoomWaiting#979d9135 flags:int sid:string
+roomCallParticipant#67d30800 flags:int muted:flags.0?true video:flags.1?true user_id:int inviter_id:int
+phone.roomCallFull#4c8c7b11 flags:int state:Object participants_joined:flags.0?Object users:flags.1?Object
+phone.roomParticipants#79a108d6 flags:int count:int participants:Object users:Object participant_ids:flags.2?Vector<int> version:int
+phoneRoomHistory#445a009e flags:int id:long type:Object actor_user_id:int owner_user_id:int admin_id:int date:int version:flags.0?int participants_count:int participant_ids:Vector<int> ever_joined_ids:Vector<int> video:flags.3?true recording:flags.4?true is_missed:flags.5?true reason:flags.6?Object convo_id:flags.7?int discussion_count:flags.8?long title:flags.9?string duration:int records:flags.10?Object is_alias_history:flags.11?true
+phoneRoomHistoryUpdated#48c0b818 flags:int id:long convo_created:flags.0?int discussion_count:flags.1?long records:flags.2?Object title:flags.3?string chat_created:flags.4?int convo_deleted:flags.5?int chat_deleted:flags.6?int
+phoneRoomHistoryDeleted#ac4418f0 flags:int id:long user_id:flags.0?int
+phoneRoomHistoryFull#ab14e037 flags:int phone_room_history:Object sent_records:flags.0?Object users:Object chat_id:flags.2?int
+phoneRoomSentRecord#56aa7a8a flags:int room_call_id:long sender_user_id:int peer_id:Object date:int msg_id:int channel_post:flags.0?int document:flags.1?Object
+phone.roomCalls#da45cba2 phone_room_histories:Object users:Object
+phone.roomCallsSlice#17a8f493 count:int phone_room_histories:Object users:Object
+phone.roomCallsNotModified#fa4c09a4 count:int
+roomTypeRoom#ba2b5785 
+roomTypeSingle#ffa2020e peer:Object
+roomTypeGroup#956b6c8f peer:Object
+roomCallState#fa748b71 flags:int version:int video:flags.0?true recording:flags.1?true admin_id:int participant_ids_joined:Vector<int> participant_ids_invited:Vector<int> participant_ids_left:Vector<int> participant_ids_busy:Vector<int> participant_ids_decline:Vector<int> participant_ids_wait:Vector<int> link:flags.2?string
+inputPhoneCall#1e36fded id:long access_hash:long
+phoneConnection#9d4c17c0 id:long ip:string ipv6:string port:int peer_tag:string
+phoneConnectionWebrtc#635fe375 flags:int turn:flags.0?true stun:flags.1?true id:long ip:string ipv6:string port:int username:string password:string
+phoneCallProtocol#fc878fc8 flags:int udp_p2p:flags.0?true udp_reflector:flags.1?true min_layer:int max_layer:int library_versions:Vector<string>
+phone.phoneCall#ec82e140 phone_call:Object users:Object
+upload.cdnFileReuploadNeeded#eea8e46e request_token:string
+upload.cdnFile#a99fca4f bytes:string
+upload.tokenCdn#096a18c5 presign_url:string bucket_name:string auth_id:long
+upload.tokenMultiPart#26c658ee tokens:Object bucket_name:string auth_id:long total_part:int key:string upload_id:string
+cdnPublicKey#c982eaba dc_id:int public_key:string
+cdnConfig#5725e40a public_keys:Object
+langPackString#cad181f6 key:string value:string
+langPackStringPluralized#6c47ac9f flags:int key:string zero_value:flags.0?string one_value:flags.1?string two_value:flags.2?string few_value:flags.3?string many_value:flags.4?string other_value:string
+langPackStringDeleted#2979eeb2 key:string
+langPackDifference#f385c1f6 lang_code:string from_version:int version:int strings:Object
+langPackLanguage#eeca5ce3 flags:int official:flags.0?true rtl:flags.2?true beta:flags.3?true name:string native_name:string lang_code:string base_lang_code:flags.1?string plural_code:string strings_count:int translated_count:int translations_url:string
+channelAdminLogEventActionChangeTitle#e6dfb825 prev_value:string new_value:string
+channelAdminLogEventActionChangeAbout#55188a2e prev_value:string new_value:string
+channelAdminLogEventActionChangeUsername#6a4afc38 prev_value:string new_value:string
+channelAdminLogEventActionChangePhoto#434bd2af prev_photo:Object new_photo:Object
+channelAdminLogEventActionToggleInvites#1b7907ae new_value:Object
+channelAdminLogEventActionToggleSignatures#26ae0971 new_value:Object
+channelAdminLogEventActionUpdatePinned#e9e82c18 message:Object
+channelAdminLogEventActionEditMessage#709b2405 prev_message:Object new_message:Object
+channelAdminLogEventActionDeleteMessage#42e047bb message:Object
+channelAdminLogEventActionParticipantJoin#183040d3 
+channelAdminLogEventActionParticipantLeave#f89777f2 
+channelAdminLogEventActionParticipantInvite#e31c34d8 participant:Object
+channelAdminLogEventActionParticipantToggleBan#e6d83d7e prev_participant:Object new_participant:Object
+channelAdminLogEventActionParticipantToggleAdmin#d5676710 prev_participant:Object new_participant:Object
+channelAdminLogEventActionChangeStickerSet#b1c3caa7 prev_stickerset:Object new_stickerset:Object
+channelAdminLogEventActionTogglePreHistoryHidden#5f5c95f1 new_value:Object
+channelAdminLogEventActionDefaultBannedRights#2df5fc0a prev_banned_rights:Object new_banned_rights:Object
+channelAdminLogEventActionStopPoll#8f079643 message:Object
+channelAdminLogEventActionChangeLinkedChat#a26f881b prev_value:int new_value:int
+channelAdminLogEventActionChangeLocation#0e6b76ae prev_value:Object new_value:Object
+channelAdminLogEventActionToggleSlowMode#53909779 prev_value:int new_value:int
+channelAdminLogEvent#3b5a3e40 id:long date:int user_id:int action:Object
+channels.adminLogResults#ed8af74d events:Object chats:Object users:Object
+channelAdminLogEventsFilter#ea107ae4 flags:int join:flags.0?true leave:flags.1?true invite:flags.2?true ban:flags.3?true unban:flags.4?true kick:flags.5?true unkick:flags.6?true promote:flags.7?true demote:flags.8?true info:flags.9?true settings:flags.10?true pinned:flags.11?true edit:flags.12?true delete:flags.13?true
+popularContact#5ce14175 client_id:long importers:int
+messages.favedStickersNotModified#9e8fa6d3 
+messages.favedStickers#f37f2f16 hash:int packs:Object stickers:Object
+recentMeUrlUnknown#46e1d13d url:string
+recentMeUrlUser#8dbc3336 url:string user_id:int
+recentMeUrlChat#a01b22f9 url:string chat_id:int
+recentMeUrlChatInvite#eb49081d url:string chat_invite:Object
+recentMeUrlStickerSet#bc0a57dc url:string set:Object
+help.recentMeUrls#0e0310d7 urls:Object chats:Object users:Object
+inputSingleMedia#1cc6e91f flags:int media:Object random_id:long message:string entities:flags.0?Object
+webAuthorization#cac943f2 hash:long bot_id:int domain:string browser:string platform:string date_created:int date_active:int ip:string region:string
+account.webAuthorizations#ed56c9fc authorizations:Object users:Object
+inputMessageID#a676a322 id:int
+inputMessageReplyTo#bad88395 id:int
+inputMessagePinned#86872538 
+inputDialogPeer#fcaafeb7 peer:Object
+dialogPeer#e56dbf05 peer:Object
+dialogPeerFolder#514519e2 folder_id:int
+messages.foundStickerSetsNotModified#0d54b65d 
+messages.foundStickerSets#5108d648 hash:int sets:Object
+fileHash#6242c773 offset:int limit:int hash:string
+inputClientProxy#75588b3f address:string port:int
+help.termsOfServiceUpdateEmpty#e3309f7f expires:int
+help.termsOfServiceUpdate#28ecf961 expires:int terms_of_service:Object
+inputSecureFileUploaded#3334b0f0 id:long parts:int md5_checksum:string file_hash:string secret:string
+inputSecureFile#5367e5be id:long access_hash:long
+secureFileEmpty#64199744 
+secureFile#e0277a62 id:long access_hash:long size:int dc_id:int date:int file_hash:string secret:string
+secureData#8aeabec3 data:string data_hash:string secret:string
+securePlainPhone#7d6099dd phone:string
+securePlainEmail#21ec5a5f email:string
+secureValueTypePersonalDetails#9d2a81e3 
+secureValueTypePassport#3dac6a00 
+secureValueTypeDriverLicense#06e425c4 
+secureValueTypeIdentityCard#a0d0744b 
+secureValueTypeInternalPassport#99a48f23 
+secureValueTypeAddress#cbe31e26 
+secureValueTypeUtilityBill#fc36954e 
+secureValueTypeBankStatement#89137c0d 
+secureValueTypeRentalAgreement#8b883488 
+secureValueTypePassportRegistration#99e3806a 
+secureValueTypeTemporaryRegistration#ea02ec33 
+secureValueTypePhone#b320aadb 
+secureValueTypeEmail#8e3ca7ee 
+secureValue#187fa0ca flags:int type:Object data:flags.0?Object front_side:flags.1?Object reverse_side:flags.2?Object selfie:flags.3?Object translation:flags.6?Object files:flags.4?Object plain_data:flags.5?Object hash:string
+inputSecureValue#db21d0a7 flags:int type:Object data:flags.0?Object front_side:flags.1?Object reverse_side:flags.2?Object selfie:flags.3?Object translation:flags.6?Object files:flags.4?Object plain_data:flags.5?Object
+secureValueHash#ed1ecdb0 type:Object hash:string
+secureValueErrorData#e8a40bd9 type:Object data_hash:string field:string text:string
+secureValueErrorFrontSide#00be3dfa type:Object file_hash:string text:string
+secureValueErrorReverseSide#868a2aa5 type:Object file_hash:string text:string
+secureValueErrorSelfie#e537ced6 type:Object file_hash:string text:string
+secureValueErrorFile#7a700873 type:Object file_hash:string text:string
+secureValueErrorFiles#666220e9 type:Object file_hash:Vector<string> text:string
+secureValueError#869d758f type:Object hash:string text:string
+secureValueErrorTranslationFile#a1144770 type:Object file_hash:string text:string
+secureValueErrorTranslationFiles#34636dd8 type:Object file_hash:Vector<string> text:string
+secureCredentialsEncrypted#33f0ea47 data:string hash:string secret:string
+account.authorizationForm#ad2e1cd8 flags:int required_types:Object values:Object errors:Object users:Object privacy_policy_url:flags.0?string
+account.sentEmailCode#811f854f email_pattern:string length:int
+help.deepLinkInfoEmpty#66afa166 
+help.deepLinkInfo#6a4ee832 flags:int update_app:flags.0?true message:string entities:flags.1?Object
+savedPhoneContact#1142bd56 phone:string first_name:string last_name:string date:int
+account.takeout#4dba4501 id:long
+passwordKdfAlgoUnknown#d45ab096 
+passwordKdfAlgoModPow#3a912d4a salt1:string salt2:string g:int p:string
+securePasswordKdfAlgoUnknown#004a8537 
+securePasswordKdfAlgoPBKDF2HMACSHA512iter100000#bbf2dda0 salt:string
+securePasswordKdfAlgoSHA512#86471d92 salt:string
+secureSecretSettings#1527bcac secure_algo:Object secure_secret:string secure_secret_id:long
+inputCheckPasswordEmpty#9880f658 
+inputCheckPasswordSRP#d27ff082 srp_id:long A:string M1:string
+secureRequiredType#829d99da flags:int native_names:flags.0?true selfie_required:flags.1?true translation_required:flags.2?true type:Object
+secureRequiredTypeOneOf#027477b4 types:Object
+help.passportConfigNotModified#bfb9f457 
+help.passportConfig#a098d6af hash:int countries_langs:Object
+inputAppEvent#1d1b1245 time:double type:string peer:long data:Object
+jsonObjectValue#c0de1bd9 key:string value:Object
+jsonNull#3f6d7b68 
+jsonBool#c7345e6a value:Object
+jsonNumber#2be0dfa4 value:double
+jsonString#b71e767a value:string
+jsonArray#f7444763 value:Object
+jsonObject#99c1d49d value:Object
+pageTableCell#34566b6a flags:int header:flags.0?true align_center:flags.3?true align_right:flags.4?true valign_middle:flags.5?true valign_bottom:flags.6?true text:flags.7?Object colspan:flags.1?int rowspan:flags.2?int
+pageTableRow#e0c0c5e5 cells:Object
+pageCaption#6f747657 text:Object credit:Object
+pageListItemText#b92fb6cd text:Object
+pageListItemBlocks#25e073fc blocks:Object
+pageListOrderedItemText#5e068047 num:string text:Object
+pageListOrderedItemBlocks#98dd8936 num:string blocks:Object
+pageRelatedArticle#b390dc08 flags:int url:string webpage_id:long title:flags.0?string description:flags.1?string photo_id:flags.2?long author:flags.3?string published_date:flags.4?int
+page#98657f0d flags:int part:flags.0?true rtl:flags.1?true v2:flags.2?true url:string blocks:Object photos:Object documents:Object views:flags.3?int
+help.supportName#8c05f1c9 name:string
+help.userInfoEmpty#f3ae2eed 
+help.userInfo#01eb3758 message:string entities:Object author:string date:int
+pollAnswer#ff16e2ca text:Object option:string
+poll#58747131 flags:int id:long closed:flags.0?true public_voters:flags.1?true multiple_choice:flags.2?true quiz:flags.3?true question:Object answers:Object close_period:flags.4?int close_date:flags.5?int
+pollAnswerVoters#3b6ddad2 flags:int chosen:flags.0?true correct:flags.1?true option:string voters:int
+pollResults#7adf2420 flags:int min:flags.0?true results:flags.1?Object total_voters:flags.2?int recent_voters:flags.3?Object solution:flags.4?string solution_entities:flags.4?Object
+chatOnlines#f041e250 onlines:int
+chatTabsSetting#fff44da5 flags:int tab_id:int tab_idx:int tab_name:flags.0?string tab_icon:flags.1?Object tab_description:flags.2?string
+statsURL#47a971e0 url:string
+chatAdminRights#5fb224d5 flags:int change_info:flags.0?true post_messages:flags.1?true edit_messages:flags.2?true delete_messages:flags.3?true ban_users:flags.4?true invite_users:flags.5?true pin_messages:flags.7?true add_admins:flags.9?true anonymous:flags.10?true manage_call:flags.11?true other:flags.12?true disable_admin_setting_notify:flags.13?true
+chatBannedRights#9f120418 flags:int view_messages:flags.0?true send_messages:flags.1?true send_media:flags.2?true send_stickers:flags.3?true send_gifs:flags.4?true send_games:flags.5?true send_inline:flags.6?true embed_links:flags.7?true send_polls:flags.8?true change_info:flags.10?true invite_users:flags.15?true pin_messages:flags.17?true send_sticker_voices:flags.18?true send_photos:flags.19?true send_videos:flags.20?true send_roundvideos:flags.21?true send_audios:flags.22?true send_voices:flags.23?true send_files:flags.24?true send_invite_link:flags.25?true contribute_stickers:flags.26?true create_convo:flags.27?true screen_capture:flags.9?true chat_banned_forward_settings:flags.16?Object until_date:int
+chatBannedForwardSettings#d0e3d3f7 flags:int forward_messages:flags.0?true forward_medias:flags.1?true forwards_hidden:flags.2?true
+inputWallPaper#e630b979 id:long access_hash:long
+inputWallPaperSlug#72091c80 slug:string
+inputWallPaperNoFile#8427bbac 
+account.wallPapersNotModified#1c199183 
+account.wallPapers#702b65a9 hash:int wallpapers:Object
+codeSettings#debebe83 flags:int allow_flashcall:flags.0?true current_number:flags.1?true allow_app_hash:flags.4?true
+wallPaperSettings#05086cf8 flags:int blur:flags.1?true motion:flags.2?true background_color:flags.0?int second_background_color:flags.4?int intensity:flags.3?int rotation:flags.4?int
+autoDownloadSettings#e04232f3 flags:int disabled:flags.0?true video_preload_large:flags.1?true audio_preload_next:flags.2?true phonecalls_less_data:flags.3?true photo_size_max:int video_size_max:int file_size_max:int video_upload_maxbitrate:int
+account.autoDownloadSettings#63cacf26 low:Object medium:Object high:Object
+emojiKeyword#d5b3b9f9 keyword:string emoticons:Vector<string>
+emojiKeywordDeleted#236df622 keyword:string emoticons:Vector<string>
+emojiKeywordsDifference#5cc761bd lang_code:string from_version:int version:int keywords:Object
+emojiURL#a575739d url:string
+emojiLanguage#b3fb5361 lang_code:string
+fileLocationToBeDeprecated#bc7fc6cd volume_id:long local_id:int
+fileLocationV1#53d69076 dc_id:int volume_id:long local_id:int secret:long
+fileLocationV2#091d11eb dc_id:int volume_id:long local_id:int secret:long file_reference:string
+fileLocationUnavailable#7c596b46 volume_id:long local_id:int secret:long
+folder#ff544e65 flags:int autofill_new_broadcasts:flags.0?true autofill_public_groups:flags.1?true autofill_new_correspondents:flags.2?true id:int title:string photo:flags.3?Object
+inputFolderPeer#fbd2c296 peer:Object folder_id:int
+folderPeer#e9baa668 peer:Object folder_id:int
+messages.searchCounter#e844ebff flags:int inexact:flags.1?true filter:Object count:int
+messages.GenQRCode#48c399ad flags:int hash:string
+urlAuthResultRequest#92d33a0e flags:int request_write_access:flags.0?true bot:Object domain:string
+urlAuthResultAccepted#8f8c0e4e url:string
+urlAuthResultDefault#a9d6db1f 
+channelLocationEmpty#bfb5ad8b 
+channelLocation#209b82db geo_point:Object address:string
+peerLocated#ca461b5d peer:Object expires:int distance:int
+peerSelfLocated#f8ec284b expires:int
+restrictionReason#d072acb4 platform:string reason:string text:string
+inputTheme#3c5693e9 id:long access_hash:long
+inputThemeSlug#f5890df1 slug:string
+convoType#e417db9f flags:int call_convo:flags.0?true common_convo:flags.1?true
+theme#028f1114 flags:int creator:flags.0?true default:flags.1?true id:long access_hash:long slug:string title:string document:flags.2?Object settings:flags.3?Object installs_count:int
+account.themesNotModified#f41eb622 
+account.themes#7f676421 hash:int themes:Object
+auth.vietIDChecking#ea015a6f flags:int account:string password_exist:flags.0?true account_exist:flags.1?true using_sms:flags.2?true
+auth.vietIDCheckingLayer125#2ad14d03 flags:int account:string password_exist:flags.0?true account_exist:flags.1?true using_sms:flags.2?true unique_lotus:int
+auth.loginToken#629f1980 expires:int token:string
+auth.loginTokenMigrateTo#068e9916 dc_id:int token:string
+auth.loginTokenSuccess#390d5c5e authorization:Object
+auth.getHotLineOTP#26e222d2 signal:int message:string data:string
+account.contentSettings#57e28221 flags:int sensitive_enabled:flags.0?true sensitive_can_change:flags.1?true
+messages.inactiveChats#a927fec5 dates:Vector<int> chats:Object users:Object
+baseThemeClassic#c3a12462 
+baseThemeDay#fbd81688 
+baseThemeNight#b7b31ea8 
+baseThemeTinted#6d5f77ee 
+baseThemeArctic#5b11125a 
+inputThemeSettings#bd507cd1 flags:int base_theme:Object accent_color:int message_top_color:flags.0?int message_bottom_color:flags.0?int wallpaper:flags.1?Object wallpaper_settings:flags.1?Object
+themeSettings#9c14984a flags:int base_theme:Object accent_color:int message_top_color:flags.0?int message_bottom_color:flags.0?int wallpaper:flags.1?Object
+webPageAttributeTheme#54b56617 flags:int documents:flags.0?Object settings:flags.1?Object
+messageUserVote#a28e5559 user_id:int option:string date:int
+messageUserVoteInputOption#36377430 user_id:int date:int
+messageUserVoteMultiple#0e8fe0de user_id:int options:Vector<string> date:int
+messages.votesList#4899484e flags:int count:int votes:Object chats:Object users:Object next_offset:flags.0?string
+bankCardOpenUrl#f568028a url:string name:string
+payments.bankCardData#3e24e573 title:string open_urls:Object
+statsDateRangeDays#b637edaf min_date:int max_date:int
+statsAbsValueAndPrev#cb43acde current:double previous:double
+statsPercentValue#cbce2fe0 part:double total:double
+statsGraphAsync#4a27eb2d token:string
+statsGraphError#bedc9822 error:string
+statsGraph#8ea464b6 flags:int json:Object zoom_token:flags.0?string
+messageInteractionCounters#ad4fc9bd msg_id:int views:int forwards:int
+stats.broadcastStats#bdf78394 period:Object followers:Object views_per_post:Object shares_per_post:Object enabled_notifications:Object growth_graph:Object followers_graph:Object mute_graph:Object top_hours_graph:Object interactions_graph:Object iv_interactions_graph:Object views_by_source_graph:Object new_followers_by_source_graph:Object languages_graph:Object recent_message_interactions:Object
+help.promoDataEmpty#98f6ac75 expires:int
+help.promoData#8c39793f flags:int proxy:flags.0?true expires:int peer:Object chats:Object users:Object psa_type:flags.1?string psa_message:flags.2?string
+videoSize#e831c556 flags:int type:string location:Object w:int h:int size:int video_start_ts:flags.0?double
+statsGroupTopPoster#18f3d0f7 user_id:int messages:int avg_chars:int
+statsGroupTopAdmin#6014f412 user_id:int deleted:int kicked:int banned:int
+statsGroupTopInviter#31962a4c user_id:int invitations:int
+stats.megagroupStats#ef7ff916 period:Object members:Object messages:Object viewers:Object posters:Object growth_graph:Object members_graph:Object new_members_by_source_graph:Object languages_graph:Object messages_graph:Object actions_graph:Object top_hours_graph:Object weekdays_graph:Object top_posters:Object top_admins:Object top_inviters:Object users:Object
+globalPrivacySettings#bea2f424 flags:int archive_and_mute_new_noncontact_peers:flags.0?Object
+inputSuggestInviteFilterEmpty#32932c46 
+inputSuggestInviteFilterConvoCommonWithGroupSrc#3930a5a9 flags:int chat_id:flags.0?int
+inputSuggestInviteFilterConvoCall#acab8354 
+messages.suggestInvite#73b15d97 texting_a_lot:Vector<int> suggest:Vector<int>
+userBannedViaLink#c60b4447 flags:int chat_id:int user_id:int performer_id:int
+reactionLike#c9aebdf8 
+reactionReasonable#1deeb527 
+reactionWonderful#b8527075 
+reactionUseful#b428ad51 
+reactionMerciful#b68bea84 
+reactionConscious#d00ff6f5 
+reactionFunny#ac31e0b9 
+reactionOriginal#35d25b00 
+reactionEmotion#d1b355ef 
+messageUserReaction#166c80fa user_id:int reaction:Object date:int
+messageReactionsList#9eb48ef2 flags:int count:int reactions:Object users:Object
+reactionCount#71045b00 flags:int chosen:flags.1?true reaction:Object count:int date:int
+messageReactions#b55a0256 flags:int results:Object recent_reactions:flags.1?Object
+messageReactionsEmpty#248c9b9d 
+messagePeerReaction#c258e20d flags:int unread:flags.1?true peer_id:Object date:int reaction:Object
+messageExtend#f2f0c22a flags:int reactions:flags.1?Object multiple_pinned_message:flags.2?Object list_reply_msg_id:flags.4?Vector<int>
+viewModeEmpty#263f3b4a 
+viewModeTouch#6d75d12d 
+viewModeHold#c6fe4d03 
+mediaConfigEmpty#ea4de8a6 
+mediaConfigHidden#adaa56a9 flags:int mode:Object view_count:flags.0?int
+inputReplyToAlbum#a02b5b85 flags:int selected_msg_media_id:Vector<int>
+popupDialogSecretArchive#33f67775 flags:int go_to_peer:Object
+popupDialogHideSecureGroupMessages#4fd9a368 flags:int go_to_peer:Object
+popupDialogRecommendAliasOnPrivateChannel#358aaf8f flags:int admin_id:int is_private_channel:flags.0?true current_user_id:flags.1?int
+popupDialogRecommendChangeAliasOnChangeGroupType#af53dc7b flags:int admin_id:int is_private_chat:flags.0?true current_user_id:flags.1?int
+popupDialogEmpty#3483fdba 
+popupDialogRecommendAliasOnPrivateChat#af53dc7c flags:int admin_id:int is_private_chat:flags.0?true current_user_id:flags.1?int
+phone.records#aaff3cc5 flags:int records:Object offset_date:int
+phoneRoomInviteEmpty#f204ffba 
+phoneRoomInviteExported#c46b4cb8 flags:int link:string
+messages.suggestInviteresponse#1ea555f1 texting_a_lot:Vector<int> suggest_group:Vector<int> suggest_call:Vector<int> suggest_time_inbox:Vector<int> suggest_time_call:Vector<int> alias_action:int
+unpinnedMessage#31df94a7 id:int pinner_id:int pin_type:int
+multiplePinnedMessage#1a5f2f74 flags:int pinner_id:int list_user_id:flags.1?Vector<int> id:int type:int date_pin:int time_auto_unpin:flags.2?int
+auth.sendOtpNative#d303413d url_confirm:string url_confirm_root:string
+auth.confirmRegistrationNative#9d041211 access_token:string url_confirm:string url_confirm_root:string
+auth.checkInformation#8682f041 flags:int url_confirm_root:string url_confirm:string fullname:string update_fullname:flags.0?true
+auth.setInformationUserNative#a8a52198 flags:int fullname:string update_fullname:flags.0?true
+auth.reSendOTPNative#bb90dc9c url_confirm:string url_confirm_root:string method_send:string
+auth.confirmOtpNative#740efa66 access_token:string url_confirm:string url_confirm_root:string mobile:string
+auth.quickLogin#86f3eab3 access_token:string
+auth.loginOtpNative#0adced35 url_confirm_root:string url_confirm:string method_send:string c_type:string
+auth.checkpasswd#8c81e4b0 flags:int url_confirm:string password:flags.0?true url_confirm_root:string username:string avatar:string fullname:string takl_id:int mobile:string
+auth.sendOTPUpdateNative#d0d63b85 url_confirm:string url_confirm_root:string
+auth.updateUserInfoNative#6c2b1561 url_confirm:string url_confirm_root:string mobile:string access_token:string
+auth.recoveryPass#c0f5f778 access_token:string url_confirm:string
+auth.setPasswdNative#44dbc6d0 message:string
+auth.changePass#fafbd848 message:string
+auth.loginNative#62b051fa access_token:string url_confirm:string url_confirm_root:string
+chatIdUser#c514ffb7 uniqid:string id:string email:string mobile:string password:string username:string status:int avatar:string fullname:string talk_id:int
+auth.findAllUser#36922d51 users:Object url_confirm:string url_confirm_root:string
+auth.countLogin#370bbd5e 
+messagePeerVote#b6cc2d5c peer:Object option:string date:int
+messagePeerVoteInputOption#74cda504 peer:Object date:int
+messagePeerVoteMultiple#4628f6e6 peer:Object options:Vector<string> date:int
+req.pq#60469778 nonce:int128
+req.pq_multi#be7e8ef1 nonce:int128
+req.DH_params#d712e4be nonce:int128 server_nonce:int128 p:string q:string public_key_fingerprint:long encrypted_data:string
+set.client_DH_params#f5045f1f nonce:int128 server_nonce:int128 encrypted_data:string
+destroy.auth_key#d1435160 
+rpc.drop_answer#58e4a740 req_msg_id:long
+get.future_salts#b921bd04 num:int
+ping#7abe77ec ping_id:long
+ping.delay_disconnect#f3427b8c ping_id:long disconnect_delay:int
+destroy.session#e7512126 session_id:long
+invokeAfterMsg#cb9f372d msg_id:long query:Object
+invokeAfterMsgs#3dc4b4f0 msg_ids:Vector<long> query:Object
+initConnection#785188b8 flags:int api_id:int device_model:string system_version:string app_version:string system_lang_code:string lang_pack:string lang_code:string proxy:flags.0?Object query:Object
+invokeWithLayer#da9b0d0d layer:int query:Object
+invokeWithoutUpdates#bf9459b7 query:Object
+invokeWithMessagesRange#365275f2 range:Object query:Object
+invokeWithTakeout#aca9fd2e takeout_id:long query:Object
+auth.sendCode#a677244f phone_number:string api_id:int api_hash:string settings:Object
+auth.resendCode#3ef1a9bf phone_number:string phone_code_hash:string
+account.sendChangePhoneCode#82574ae5 phone_number:string settings:Object
+account.sendConfirmPhoneCode#1b3faa88 hash:string settings:Object
+account.sendVerifyPhoneCode#a5a356f9 phone_number:string settings:Object
+auth.signUp#80eee427 phone_number:string phone_code_hash:string first_name:string last_name:string
+auth.signIn#bcd51581 phone_number:string phone_code_hash:string phone_code:string
+auth.signInVietid#bcd52691 lotus_id:string session_id:string
+auth.vietIDLogin#aeff71fb flags:int account:string password:flags.0?string otp:flags.1?string
+auth.importAuthorization#e3ef9613 id:int bytes:string
+auth.importBotAuthorization#67a3ff2c flags:int api_id:int api_hash:string bot_auth_token:string
+auth.checkPassword#d18b4d16 password:Object
+auth.recoverPassword#4ea56e92 code:string
+auth.chatIDLoginWithToken#d4ddee56 token:string
+auth.checkVietIDAccount#77eebc1f flags:int account:string is_login:flags.0?true is_register:flags.1?true
+auth.resendCodeViaVietID#7f3b26be flags:int account:string
+auth.checkVietIDAccountLayer125#0a0f3716 flags:int account:string is_login:flags.0?true is_register:flags.1?true
+auth.logOut#5717da40 
+auth.resetAuthorizations#9fab0d1a 
+auth.bindTempAuthKey#cdd42a05 perm_auth_key_id:long nonce:long expires_at:int encrypted_message:string
+auth.cancelCode#1f040578 phone_number:string phone_code_hash:string
+auth.dropTempAuthKeys#8e48a188 except_auth_keys:Vector<long>
+auth.verifyNewVivaSessionId#de4afb4a new_viva_session_id:string
+account.registerDevice#68976c6f flags:int no_muted:flags.0?true token_type:int token:string app_sandbox:Object secret:string other_uids:Vector<int>
+account.unregisterDevice#3076c4bf token_type:int token:string other_uids:Vector<int>
+account.updateNotifySettings#84be5b93 peer:Object settings:Object
+account.resetNotifySettings#db7e1747 
+account.updateStatus#6628562c offline:Object
+account.reportPeer#ae189d5f peer:Object reason:Object
+account.reportPeerWithContent#5d3bed12 peer:Object reason:Object text:string
+account.checkUsername#2714d86c username:string
+account.checkChangedInfo#64ba681d 
+account.deleteAccount#418d4e0b reason:string
+account.setAccountTTL#2442485e ttl:Object
+account.updateDeviceLocked#38df3532 period:int
+account.resetAuthorization#df77f3bc hash:long
+account.updatePasswordSettings#a59b102f password:Object new_settings:Object
+account.confirmPhone#5f2178c3 phone_code_hash:string phone_code:string
+account.resetWebAuthorization#2d01b9ef hash:long
+account.resetWebAuthorizations#682d2594 
+account.deleteSecureValue#b880bc4b types:Object
+account.acceptAuthorization#e7027c94 bot_id:int scope:string public_key:string value_hashes:Object credentials:Object
+account.verifyPhone#4dd3a7f6 phone_number:string phone_code_hash:string phone_code:string
+account.verifyEmail#ecba39db email:string code:string
+account.finishTakeoutSession#1d2652ee flags:int success:flags.0?true
+account.getContactSignUpNotification#9f07c728 
+account.setContactSignUpNotification#cff43f61 silent:Object
+account.saveWallPaper#6c5a5b37 wallpaper:Object unsave:Object settings:Object
+account.installWallPaper#feed5769 wallpaper:Object settings:Object
+account.resetWallPapers#bb3b9804 
+account.saveAutoDownloadSettings#76f36233 flags:int low:flags.0?true high:flags.1?true settings:Object
+account.saveTheme#f257106c theme:Object unsave:Object
+account.installTheme#7ae43737 flags:int dark:flags.0?true format:flags.1?string theme:flags.1?Object
+account.setContentSettings#b574b16b flags:int sensitive_enabled:flags.0?true
+users.setBlockAlias#487d948b flags:int id:Object block:flags.0?true
+users.setDefaultAlias#d4e86004 id:Object
+users.setSecureValueErrors#90c894b5 id:Object errors:Object
+contacts.deleteByPhones#1013fd9e phones:Vector<string>
+contacts.block#332b49fc id:Object
+contacts.unblock#e54100bd id:Object
+contacts.resetTopPeerRating#1ae373ac category:Object peer:Object
+contacts.resetSaved#879537f1 
+contacts.toggleTopPeers#8514bdda enabled:Object
+messages.setAchivedSecureDialog#51809a1e flags:int achive_secure_dialog:flags.0?true peer:Object as_alias:flags.28?int
+messages.setSecureFolderPassword#e2bac7e6 password:string
+messages.changeSecureFolderPassword#11c9c680 password:string
+messages.deleteSecureFolderPassword#6bbfbacf 
+messages.resetSecureFolderPassword#84b7973e phone_number:string phone_code_hash:string phone_code:string
+messages.setTyping#a3825e50 peer:Object action:Object
+messages.setShinkFlowSecureMessages#943e3355 flags:int shrink_flow:flags.0?true security_group_id:int peer:Object as_alias:flags.30?int
+messages.reportSpam#cf1592db peer:Object
+messages.report#bd82b658 peer:Object id:Vector<int> reason:Object
+messages.reportWithContent#82f042b6 peer:Object id:Vector<int> reason:Object message:string
+messages.deleteChatApprove#7d706a6a flags:int chat_id:int
+messages.deleteChannelApprove#ccb7c480 flags:int channel_id:int
+messages.discardEncryption#edd923c5 chat_id:int
+messages.setEncryptedTyping#791451ed peer:Object typing:Object
+messages.readEncryptedHistory#7f4b690a peer:Object max_date:int
+messages.reportEncryptedSpam#4b0c8c0f peer:Object
+messages.uninstallStickerSet#f96e55de stickerset:Object
+messages.editChatAdmin#a9e69f2e flags:int chat_id:int user_id:Object is_admin:Object admin_rights:flags.0?Object rank:flags.1?string
+messages.reorderStickerSets#78337739 flags:int masks:flags.0?true order:Vector<long>
+messages.saveGif#327a30cb id:Object unsave:Object
+messages.setInlineBotResults#eb5ea206 flags:int gallery:flags.0?true private:flags.1?true query_id:long results:Object cache_time:int next_offset:flags.2?string switch_pm:flags.3?Object
+messages.editInlineBotMessage#83557dba flags:int no_webpage:flags.1?true id:Object message:flags.11?string media:flags.14?Object reply_markup:flags.2?Object entities:flags.3?Object
+messages.setBotCallbackAnswer#d58f130a flags:int alert:flags.1?true query_id:long message:flags.0?string url:flags.2?string cache_time:int
+messages.saveDraft#bc39e14b flags:int no_webpage:flags.1?true reply_to_msg_id:flags.0?int peer:Object message:string entities:flags.3?Object
+messages.readFeaturedStickers#5b118126 id:Vector<long>
+messages.saveRecentSticker#392718f8 flags:int attached:flags.0?true id:Object unsave:Object
+messages.clearRecentStickers#8999602d flags:int attached:flags.0?true
+messages.setInlineGameScore#15ad9f64 flags:int edit_message:flags.0?true force:flags.1?true id:Object user_id:Object score:int
+messages.toggleDialogPin#a731e257 flags:int pinned:flags.0?true peer:Object
+messages.reorderPinnedDialogs#3b1adf37 flags:int force:flags.0?true folder_id:int order:Object
+messages.setBotShippingResults#e5f672fa flags:int query_id:long error:flags.0?string shipping_options:flags.1?Object
+messages.setBotPrecheckoutResults#09c2dd95 flags:int success:flags.1?true query_id:long error:flags.0?string
+messages.faveSticker#b9ffc55b id:Object unfave:Object
+messages.markDialogUnread#c286d98f flags:int unread:flags.0?true peer:Object
+messages.clearAllDrafts#7e58ee9c 
+messages.editChatAbout#def60797 peer:Object about:string
+messages.hidePeerSettingsBar#4facb138 peer:Object
+messages.toggleStickerSets#b5052fea flags:int uninstall:flags.0?true archive:flags.1?true unarchive:flags.2?true stickersets:Object
+messages.setDoNotDisturbDialogs#e254d760 flags:int doNotDisturb:flags.0?true peer:Object as_alias:flags.30?int
+messages.approveChatUser#fcd619a7 flags:int chat_id:int list_userId_approve:flags.0?Vector<int> is_approve:flags.1?true is_all:flags.2?true
+messages.updateMessageDismissDraw#0e306d3c flags:int add_chat:flags.1?true create_chat:flags.2?true chat_group_mediate:flags.4?true message_id:int peer:Object
+messages.setQuickChatDialogs#1953346f flags:int quick_chat:flags.0?true peer:Object
+messages.toggleHiddenParticipants#2de06969 peer:Object enabled:Object
+messages.updateDialogFilter#1ad4a04a flags:int id:int filter:flags.0?Object
+messages.updateDialogFiltersOrder#c563c1e4 order:Vector<int>
+upload.saveFilePart#b304a621 file_id:long file_part:int bytes:string
+upload.saveBigFilePart#de7b673d file_id:long file_part:int file_total_parts:int bytes:string
+upload.abortMultiPartUpload#f8f78077 key:string upload_id:string
+help.setBotUpdatesStatus#ec22cfcd pending_updates_count:int message:string
+help.acceptTermsOfService#ee72f79a id:Object
+help.saveAppLog#6f02f748 events:Object
+help.hidePromoData#1e251c95 peer:Object
+help.dismissSuggestion#077fa99f suggestion:string
+channels.readHistory#cc104937 channel:Object max_id:int
+channels.reportSpam#fe087810 channel:Object user_id:Object id:Vector<int>
+channels.checkUsername#10e6bd2c channel:Object username:string
+channels.updateUsername#3514b3de channel:Object username:string
+channels.setStickers#ea8ca4f9 channel:Object stickerset:Object
+channels.readMessageContents#eab5dc38 channel:Object id:Vector<int>
+channels.deleteHistory#af369d42 channel:Object max_id:int
+channels.setDiscussionGroup#40582bb2 broadcast:Object group:Object
+channels.editLocation#58e63f6d channel:Object geo_point:Object address:string
+channels.editAbout#13e27f1e channel:Object about:string
+bots.answerWebhookJSONQuery#e6213f4d query_id:long data:Object
+bots.setBotCommands#805d46f6 commands:Object
+payments.clearSavedInfo#d83d70c1 flags:int credentials:flags.0?true info:flags.1?true
+phone.receivedCall#17d54f61 peer:Object
+phone.saveCallDebug#277add7e peer:Object debug:Object
+phone.sendSignalingData#ff7a9383 peer:Object data:string
+phone.removeMember#bb7b40ec room_id:int peer:Object
+messages.deleteExportedChatInvite#d464a42b peer:Object link:string
+messages.setEnableApprovedChatUser#e3ee2436 flags:int enable_approved:flags.0?true chat_id:int
+users.setDefaultAliasForPrivateChat#5dfabad4 flag:int alias_id:int
+messages.hideFromMainScreen#e534dd55 flags:int is_main_screen:flags.0?true peer:Object
+messages.hideActionChangeTitle#0a1968cd flags:int peer:Object msg_id:int
+messages.viewMediaHidden#2a082cfa flags:int peer:Object msg_id:int as_alias:flags.1?int
+users.setDefaultForwardMessages#b71c2589 flag:int alias_id:int
+messages.sendContact#ed13001f flags:int owner_msg_user_id:int receiver_user_id:int msg_id:int as_alias:flags.0?int forward_by:flags.1?int
+messages.acceptSendContact#21c49493 flags:int sender_user_id:int receiver_user_id:int msg_id:int forward_by:flags.0?int
+messages.skipRecommendContact#c494b9cd flags:int peer:Object id:flags.0?Vector<int>
+messages.skipContactForAccept#cbf43927 flags:int sender_user_id:int receiver_user_id:int id:flags.0?Vector<int>
+phone.deleteExportedInvite#d464d8b7 flags:int link:string as_alias:flags.6?int
+phone.leaveRoomCallWithLink#66f89301 flags:int link:string as_alias:flags.6?int
+account.deleteAccountWithOTP#fb20dc12 phone_code_hash:string phone_code:string
+emotion.checkStickerSetExist#9a3a03ed flags:int short_name:string
+emotion.deleteListStickerItem#ea591912 set:long stickers:Object
+emotion.approveStickerPackItem#1b17bbe3 flags:int set:Object stickers:Object refuse:flags.0?true
+auth.chatIDUpdateTalkPhoneNumber#31bbd444 user_id:int mobile:string url_confirm:string
+messages.setEnableCensoredContentMedia#208bdc69 flags:int enabled_censored:flags.0?true peer:Object
+auth.exportAuthorization#e5bfffcd dc_id:int
+auth.requestPasswordRecovery#d897bc66 
+auth.exportLoginToken#b1b41517 api_id:int api_hash:string except_ids:Vector<int>
+auth.importLoginToken#95ac5ce4 token:string
+auth.acceptLoginToken#e894ad4d token:string
+auth.chatIDGetHotLineOTP#7e7404e1 
+account.getNotifySettings#12b3ad31 peer:Object
+account.getNotifySettingsAdmins#6c07018f list_admin_id:Vector<int> peer:Object
+account.updateProfile#78515775 flags:int first_name:flags.0?string last_name:flags.1?string about:flags.2?string as_alias:flags.28?int
+account.updateUsername#3e0bdd7c username:string
+account.changePhone#70c32edb phone_number:string phone_code_hash:string phone_code:string
+account.createAlias#710a6b32 flags:int first_name:flags.0?string last_name:flags.1?string about:flags.2?string avatar_id:flags.3?long list_privacy:flags.4?Object
+users.getAlias#a37cc836 id:Object
+users.getUserFromPhone#45e27cdd phone_number:string
+users.setNameForUser#487d949c flags:int id:Object full_name:string
+users.setPhotoForUser#e6427ec0 flag:int user_id:int avatar_id:Object
+account.getWallPapers#aabb1763 hash:int
+account.getPrivacy#dadbc950 key:Object
+account.setPrivacy#c9f81ce8 key:Object rules:Object
+account.setPrivacyAlias#530f1a4e flags:int key:Object rules:Object as_alias:int
+account.getPrivacyAlias#faaa0bd9 flags:int key:Object as_alias:int
+account.getAccountTTL#08fc711d 
+account.getAuthorizations#e320c158 
+account.getPasswordSettings#9cd4eaf9 password:Object
+account.getTmpPassword#449e0b51 password:Object period:int
+account.getWebAuthorizations#182e6d6f 
+account.getAllSecureValues#b288bc7d 
+account.getSecureValue#73665bc2 types:Object
+account.saveSecureValue#899fe31d value:Object secure_secret_id:long
+account.getAuthorizationForm#b86ba8e1 bot_id:int scope:string public_key:string
+account.sendVerifyEmailCode#7011509f email:string
+account.getNotifyExceptions#53577479 flags:int compare_sound:flags.1?true peer:flags.0?Object
+account.createAliasWithPrivacy#941891c5 flags:int first_name:flags.0?string last_name:flags.1?string about:flags.2?string avatar_id:flags.3?long list_privacy:flags.4?Object
+users.deleteAlias#7e0a27e9 id:Object
+contacts.deleteContacts#096a0e00 id:Object
+contacts.addContact#e8f463d0 flags:int add_phone_privacy_exception:flags.0?true id:Object first_name:string last_name:string phone:string
+contacts.acceptContact#f831a20f id:Object
+contacts.getLocated#d348bc44 flags:int background:flags.1?true geo_point:Object self_expires:flags.0?int
+messages.sendMessage#520c3870 flags:int no_webpage:flags.1?true silent:flags.5?true background:flags.6?true clear_draft:flags.7?true as_viva_post:flags.7?true peer:Object reply_to_msg_id:flags.0?int message:string random_id:long reply_markup:flags.2?Object entities:flags.3?Object schedule_date:flags.10?int as_alias:flags.28?int extra_key:flags.30?string extra_value:flags.30?Object anonymous_message:flags.29?true wait_dialog:flags.9?true force_do_not_disturb:flags.12?true reply_to:flags.25?Object
+messages.setSecureForDialog#2dda619e flags:int chat_secure:flags.0?true peer:Object as_alias:flags.28?int
+messages.setAnonymousForChat#2dda619f flags:int as_anonymous:flags.0?int peer:Object
+messages.setDoNotDeleteDialog#ddbd046b flags:int do_not_delete:flags.0?true peer:Object as_alias:flags.28?int
+messages.setSelfDestructionMessageDialog#d215411b flags:int self_destruction_after_sent:flags.0?true self_destruction_after_read:flags.1?true time_destruction:int peer:Object as_alias:flags.28?int
+messages.setSelfDestructionMessageLayer129#284408e7 flags:int self_destruction_after_sent:flags.0?true self_destruction_after_read:flags.1?true time_destruction:int peer:Object as_alias:flags.28?int self_destruction_only_me:flags.29?true
+messages.setAnonymousForApprove#5438a8dc flags:int chat_id:int alias_id:int
+messages.setAnonymousForApproveChannel#e218c8ec flags:int channel_id:int alias_id:int
+messages.deleteFlowSecureMessages#74fd4116 flags:int security_group_id:int peer:Object as_alias:flags.30?int
+messages.sendMedia#3491eba9 flags:int silent:flags.5?true background:flags.6?true clear_draft:flags.7?true peer:Object reply_to_msg_id:flags.0?int media:Object message:string random_id:long reply_markup:flags.2?Object entities:flags.3?Object schedule_date:flags.10?int extra_key:flags.30?string extra_value:flags.31?string anonymous_message:flags.29?true as_alias:flags.28?int input_room_call:flags.27?Object wait_dialog:flags.9?true force_do_not_disturb:flags.12?true reply_to:flags.25?Object
+messages.forwardMessages#d9fee60e flags:int silent:flags.5?true background:flags.6?true with_my_score:flags.8?true grouped:flags.9?true from_peer:Object id:Vector<int> random_id:Vector<long> to_peer:Object schedule_date:flags.10?int anonymous_message:flags.29?true as_alias:flags.30?int wait_dialog:flags.11?true force_do_not_disturb:flags.12?true
+messages.editChatTitle#dc452855 chat_id:int title:string
+messages.editChatPhoto#ca4c79d8 chat_id:int photo:Object
+messages.addChatUser#f9a0aa09 chat_id:int user_id:Object fwd_limit:int
+messages.deleteChatUser#e0611f16 chat_id:int user_id:Object
+messages.createChat#09cb126e users:Object title:string
+messages.createChatAudioCall#f3010a10 flags:int users:Object title:string input_room_call:flags.0?Object
+messages.createPrivateChat#804d2429 flags:int users:Object title:string as_anonymous:flags.0?int
+messages.importChatInvite#6c50051c hash:string
+messages.importChatInvite109#2ddd3cf6 flags:int hash:flags.0?string chat_id:flags.1?int
+messages.importChatInviteWithAlias#bc16b698 flags:int hash:flags.0?string chat_id:flags.1?int as_alias:flags.2?int inviter_user_id:flags.3?int true_recieve_user_id:flags.3?int
+messages.startBot#e6df7378 bot:Object peer:Object random_id:long start_param:string
+messages.editChatAdminData#a5866b63 flags:int peer:Object user_id:int admin_rights:flags.0?Object rank:flags.1?string
+messages.migrateChat#15a3b8e3 chat_id:int
+messages.sendInlineBotResult#220815b0 flags:int silent:flags.5?true background:flags.6?true clear_draft:flags.7?true hide_via:flags.11?true peer:Object reply_to_msg_id:flags.0?int random_id:long query_id:long id:string schedule_date:flags.10?int
+messages.editMessage#48f71778 flags:int no_webpage:flags.1?true peer:Object id:int message:flags.11?string media:flags.14?Object reply_markup:flags.2?Object entities:flags.3?Object schedule_date:flags.15?int media_title:flags.29?string config:flags.28?Object labeling_message:flags.5?true
+messages.getAllDrafts#6a3f8d65 
+messages.setGameScore#8ef8ecc0 flags:int edit_message:flags.0?true force:flags.1?true peer:Object id:int user_id:Object score:int
+messages.sendScreenshotNotification#c97df020 peer:Object reply_to_msg_id:int random_id:long
+messages.sendMultiMedia#cc0110cb flags:int silent:flags.5?true background:flags.6?true clear_draft:flags.7?true peer:Object reply_to_msg_id:flags.0?int multi_media:Object schedule_date:flags.10?int as_alias:flags.28?int extra_key:flags.30?string extra_value:flags.30?Object anonymous_message:flags.29?true wait_dialog:flags.9?true force_do_not_disturb:flags.12?true reply_to:flags.25?Object
+messages.updatePinnedMessage#d2aaf7ec flags:int silent:flags.0?true peer:Object id:int
+messages.sendVote#10ea6184 peer:Object msg_id:int options:Vector<string>
+messages.getPollResults#73bb643b peer:Object msg_id:int
+messages.editChatDefaultBannedRights#a5866b41 peer:Object banned_rights:Object
+messages.editCustomChatDefaultBannedRights#a5866b52 flags:int peer:Object banned_rights:Object user_id:int expire_date:flags.0?int
+messages.sendScheduledMessages#bd38850a peer:Object id:Vector<int>
+messages.deleteScheduledMessages#59ae2b16 peer:Object id:Vector<int>
+messages.changeGroupType#cbf43925 flags:int peer:Object public:flags.0?true
+messages.togglePreHistoryHidden#eabbb95d flags:int peer:Object enabled:flags.0?true
+messages.editBannedViaLinkList#b97e4b77 flags:int chat_id:int user_id:Vector<int> banned:flags.0?true
+messages.hideChatJoinRequest#7fe7e815 flags:int approved:flags.0?true peer:Object user_id:Object
+messages.hideAllChatJoinRequests#e085f4ea flags:int approved:flags.0?true peer:Object link:flags.1?string
+messages.createQuickChat#0bba4e49 flags:int users:Object title:string
+messages.createConvo#7e25d3bd flags:int users:Object title:string input_room_call:flags.0?Object input_init_convo:flags.1?Object
+messages.leaveGroupAlias#c00d976e chat_id:Vector<int> as_alias:int
+messages.switchWaitToNormalDialog#231d7521 from_user:int to_user:int peer:Object
+messages.toggleGlobalSearch#0ced3253 peer:Object enabled:Object
+messages.acceptInviteToChannel#7877ff49 flags:int channel_id:int user_id:int inviter_id:int
+messages.setAnonymousForChannel#7caeb092 flags:int as_anonymous:flags.0?int peer:Object
+help.getAppChangelog#9010ef6f prev_app_version:string
+channels.createChannel#3d5fb10f flags:int broadcast:flags.0?true megagroup:flags.1?true title:string about:string geo_point:flags.2?Object address:flags.2?string
+channels.editAdmin#d33c8902 channel:Object user_id:Object admin_rights:Object rank:string
+channels.editTitle#566decd0 channel:Object title:string
+channels.editPhoto#f12e57c9 channel:Object photo:Object
+channels.joinChannel#24b524c5 channel:Object
+channels.leaveChannel#f836aa95 channel:Object
+channels.inviteToChannel#199f3a6c channel:Object users:Object
+channels.deleteChannel#c0111fe3 channel:Object
+channels.toggleSignatures#1f69b606 channel:Object enabled:Object
+channels.editBanned#72796912 channel:Object user_id:Object banned_rights:Object
+channels.togglePreHistoryHidden#eabbb94c channel:Object enabled:Object
+channels.editCreator#8f38cd1f channel:Object user_id:Object password:Object
+channels.toggleSlowMode#edd49ef0 channel:Object seconds:int
+phone.discardCall#b2cbc1c0 flags:int video:flags.0?true peer:Object duration:int reason:Object connection_id:long
+phone.setCallRating#59ead627 flags:int user_initiative:flags.0?true peer:Object rating:int comment:string
+phone.createRoom#9c781d97 flags:int type:Object participants:flags.2?Object video:flags.3?true recording:flags.4?true title:flags.5?string as_alias:flags.6?int link:flags.7?string
+phone.discardRoomCall#e3e285ed flags:int input_room_call:Object duration:int reason:Object token:flags.5?string as_alias:flags.6?int debug:flags.28?Object
+phone.inviteToRoomCall#961aa107 flags:int input_room_call:Object user:Object as_alias:flags.6?int
+phone.inviteMultiToRoomCall#b4ac4f26 flags:int input_room_call:Object users:Object as_alias:flags.6?int
+phone.joinRoomCall#f09cd6a2 flags:int input_room_call:Object video:flags.3?true call_has_recording:flags.4?Object token:flags.5?string as_alias:flags.6?int
+inputMediaContact#4aff059c flags:int input_room_call:Object duration:flags.0?int token:flags.5?string as_alias:flags.6?int debug:flags.28?Object
+phone.setMyStateRoomCall#73dc3f85 flags:int input_room_call:Object muted:flags.0?Object has_video:flags.1?Object as_alias:flags.6?int
+phone.setParticipantStateRoomCall#6d6e8444 flags:int input_room_call:Object user:Object muted:flags.0?Object has_video:flags.1?Object as_alias:flags.6?int
+phone.editHistory#85b29fc5 flags:int input_room_call:Object title:flags.0?string actor_user_id:flags.1?int
+phone.deleteHistory#18386f47 flags:int revoke:flags.0?true input_room_calls:Object
+phone.setStateRoomCall#dbb4dcbb flags:int input_room_call:Object has_recording:flags.0?Object change_title:flags.1?string as_alias:flags.6?int
+folders.editPeerFolders#6847d0ab folder_peers:Object
+folders.deleteFolder#1c295881 folder_id:int
+messages.changeOwnerGroup#ec8c27fc peer:Object user_id:Object
+messages.deleteChat#08aac011 flags:int chat_id:int input_room_call:flags.0?Object
+channels.toggleJoinRequest#4c2985b6 channel:Object enabled:Object
+messages.sendReaction#f378d7f3 flags:int peer:Object msg_id:int reaction:flags.1?Object as_alias:flags.2?int
+messages.getMessagesReactions#54d3ae53 flags:int peer:Object ids:Vector<int> as_alias:flags.1?int
+messages.acceptInviteToGroup#103d745c flags:int chat_id:int user_id:int inviter_id:int
+messages.hideSecureGroupMessage#ab840f99 flag:int peer:Object secure_group_id:int
+messages.setSecretArchived#1819b559 flags:int peer:Object old_peer:flags.0?Object
+messages.clearPopupDialog#5ff41d12 peer:Object
+message.wasShowToast#4bccc00c peer:Object
+messages.toggleSlowMode#2b2fa6e3 peer:Object seconds:int
+phone.joinRoomCallWithLink#58fe47f6 flags:int link:string video:flags.3?true call_has_recording:flags.4?Object token:flags.5?string as_alias:flags.6?int
+messages.unpinAllMessages#f025bc8b flags:int peer:Object only_me:flags.1?true
+messages.multiplePinnedMessageLayer139#0b8d2b46 flags:int pin:flags.0?true peer:Object id:flags.1?int pin_type:flags.2?int as_alias:flags.3?int list_user_id:flags.4?Vector<int> time_auto_unpin:flags.5?int unpinned_message_list:flags.6?Object pinner_id:flags.7?int
+messages.updateSettingMessagePinnedLayer139#c9cdc233 flags:int peer:Object id:flags.0?int pin_type:flags.1?int as_alias:flags.2?int list_user_id:flags.3?Vector<int> time_auto_unpin:flags.4?int pinner_id:flags.5?int
+account.getWallPaper#fc8ddbea wallpaper:Object
+account.uploadWallPaper#dd853661 file:Object mime_type:string settings:Object
+account.getAutoDownloadSettings#56da0b3f 
+account.uploadTheme#1c3db333 flags:int file:Object thumb:flags.0?Object file_name:string mime_type:string
+messages.getDocumentByHash#338e2464 sha256:string size:int mime_type:string
+phone.saveRecord#9baa0860 flags:int room_call_id:flags.0?long ovc_room_id:flags.1?string file_id:flags.2?long input_media:flags.3?Object
+account.createTheme#8432c21f flags:int slug:string title:string document:flags.2?Object settings:flags.3?Object
+account.updateTheme#5cb367d5 flags:int format:string theme:Object slug:flags.0?string title:flags.1?string document:flags.2?Object settings:flags.3?Object
+account.getTheme#8d9d742b format:string theme:Object document_id:long
+account.getThemes#285946f8 format:string hash:int
+account.getMultiWallPapers#65ad71dc wallpapers:Object
+account.setGlobalPrivacySettings#1edaaac2 settings:Object
+users.getListAliasWithPrivacy#3d69959b 
+users.getListAlias#33642e74 
+users.getUsers#0d91a548 id:Object
+phone.getMembers#18777004 room_id:int
+users.getFullUser#ca30a5b1 id:Object
+contacts.getContactIDs#2caa4a42 hash:int
+messages.getMessagesViews#c4c8a55d peer:Object id:Vector<int> increment:Object
+messages.getMessageReadParticipants#e8db36e3 peer:Object msg_id:int
+messages.getMessageConvoRank#0244658a peer:Object
+contacts.getStatuses#c4a353ee 
+contacts.getContacts#a630f6fb flags:int hash:int offset:int limit:int
+contacts.getContactsLayer123#c023849f hash:int
+contacts.importContacts#2c800be5 contacts:Object
+contacts.importContact#df133451 contact:Object
+contacts.importContactsPeer#2c800be6 contacts:Object
+contacts.getBlocked#f57c350f offset:int limit:int
+contacts.search#11f812d8 q:string limit:int
+messages.searchGlobalFix#bf7225a5 flags:int
+contacts.resolveUsername#f93ccba3 username:string
+contacts.getTopPeers#d4982db5 flags:int correspondents:flags.0?true bots_pm:flags.1?true bots_inline:flags.2?true phone_calls:flags.3?true forward_users:flags.4?true forward_chats:flags.5?true groups:flags.10?true channels:flags.15?true offset:int limit:int hash:int
+contacts.getSaved#82f1e39f 
+messages.exportMessagesAsPostLinkToShare#b54ff0a8 flags:int private:flags.0?true id:Object peer:flags.1?Object
+messages.getMessages#63c66506 id:Object
+messages.getHistory#dcbb8260 peer:Object offset_id:int offset_date:int add_offset:int limit:int max_id:int min_id:int hash:int
+messages.search#8614ef68 flags:int peer:Object q:string from_id:flags.0?Object filter:Object min_date:int max_date:int offset_id:int add_offset:int limit:int max_id:int min_id:int hash:int alias_id:flags.28?int
+messages.getHistoryAlias#3be799fc flags:int peer:Object offset_id:int offset_date:int add_offset:int limit:int max_id:int min_id:int hash:int as_alias:flags.30?int
+messages.getUnreadReactions#f7e2f705 flags:int peer:Object top_msg_id:flags.0?int offset_id:int add_offset:int limit:int max_id:int min_id:int
+messages.searchGlobal#bf7225a4 flags:int folder_id:flags.0?int q:string offset_rate:int offset_peer:Object offset_id:int limit:int
+messages.getUnreadMentions#46578472 peer:Object offset_id:int add_offset:int limit:int max_id:int min_id:int
+messages.getRecentLocations#bbc45b09 peer:Object limit:int hash:int
+messages.getScheduledHistory#e2c2685b peer:Object hash:int
+messages.getScheduledMessages#bdbb0464 peer:Object id:Vector<int>
+channels.getMessages#ad8c9a23 channel:Object id:Object
+messages.getDialogs#a0ee3b73 flags:int exclude_pinned:flags.0?true folder_id:flags.1?int offset_date:int offset_id:int offset_peer:Object limit:int hash:int
+messages.getListChatApprove#8548403a flags:int chat_id:int
+messages.getChatInviteImporters#df04dd4e flags:int requested:flags.0?true subscription_expired:flags.3?true peer:Object link:flags.1?string q:flags.2?string offset_date:int offset_user:Object limit:int
+message.genQRCodeByUserID#85ee53c7 flags:int user_id:int
+messages.readHistory#0e306d3a peer:Object max_id:int
+messages.readHistoryAlias#8cb2cf63 flags:int peer:Object max_id:int as_alias:flags.30?int
+messages.deleteMessages#e58e95d2 flags:int revoke:flags.0?true id:Vector<int>
+messages.readMessageContents#36a73f77 id:Vector<int>
+channels.deleteMessages#84c1fd4e channel:Object id:Vector<int>
+messages.deleteHistory#1c015b09 flags:int just_clear:flags.0?true revoke:flags.1?true peer:Object max_id:int as_alias:flags.30?int
+messages.readReactions#f1fbe4ad flags:int peer:Object top_msg_id:flags.0?int
+messages.readMentions#0f0189d3 peer:Object
+channels.deleteUserHistory#d10dd71b channel:Object user_id:Object
+messages.getAchivedSecureDialogsWithOffset#f2d055a7 flags:int offset_id:int limit:int
+messages.getPeerDialogs#e470bcfd peers:Object
+messages.getPeerDialogsAlias#531048f7 flags:int peers:Object as_alias:flags.30?int
+messages.getPinnedDialogs#d6b94df2 folder_id:int
+messages.getDoNotDisturbDialogsWithOffset#e254d65c flag:int offset_id:int limit:int
+messages.getPeerWaitingGroupDialogs#e62ab3fd flags:int peers:Object
+messages.getWaitingGroupDialogsWithOffset#b2a4d15c flags:int offset_date:int limit:int
+messages.getQuickChatDialogsWithOffset#27527ca7 flags:int offset_id:int limit:int
+messages.getConvoDialogsWithOffset#7fc45f02 flags:int offset_id:int limit:int from_call:flags.0?Object from_common:flags.1?Object
+messages.getSecureFolderPassword#d05df620 
+messages.receivedMessages#05a954c0 max_id:int
+messages.getShinkFlowSecureMessagesWithOffset#fb2de577 flags:int offset_security_group_id:int peer:Object as_alias:flags.30?int
+messages.getPeerSettings#3672e09c peer:Object
+messages.getChats#3c6aa187 id:Vector<int>
+messages.getCommonChats#0d0a48c4 user_id:Object max_id:int limit:int
+messages.getCommonConvos#cfa8b547 user_id:Object max_id:int limit:int
+messages.getAllChats#eba80ff0 except_ids:Vector<int>
+channels.getChannels#0a7f6bbb id:Object
+channels.getAdminedPublicChannels#f8b036af flags:int by_location:flags.0?true check_limit:flags.1?true
+channels.getLeftChannels#8341ecc0 offset:int
+channels.getGroupsForDiscussion#f5dad378 
+messages.getFullChat#3b831c66 chat_id:int
+channels.getFullChannel#08736a09 channel:Object
+messages.getDhConfig#26cf8950 version:int random_length:int
+messages.requestEncryption#f64daf43 user_id:Object random_id:int g_a:string
+messages.acceptEncryption#3dbc0415 peer:Object g_b:string key_fingerprint:long
+messages.sendEncrypted#a9776773 peer:Object random_id:long data:string
+messages.sendEncryptedFile#9a901b66 peer:Object random_id:long data:string file:Object
+messages.sendEncryptedService#32d439a4 peer:Object random_id:long data:string
+messages.receivedQueue#55a5bb66 max_qts:int
+photos.deletePhotos#87cf7f2f id:Object
+photos.deletePhotosSetByUser#87cf7f2e user_id:Object id:Object
+messages.getStickers#043d4f2c emoticon:string hash:int
+messages.getAllStickers#1c9618b1 hash:int
+messages.getMaskStickers#65b8c79f hash:int
+messages.getWebPagePreview#8b68b0cc flags:int message:string entities:flags.3?Object
+messages.uploadMedia#519bc2b1 peer:Object media:Object
+messages.exportChatInvite#14b9bcd7 flags:int legacy_revoke_permanent:flags.2?true peer:Object expire_date:flags.0?int usage_limit:flags.1?int
+messages.editExportedChatInvite#02e4ffbe flags:int revoked:flags.2?true peer:Object link:string expire_date:flags.0?int usage_limit:flags.1?int
+messages.checkChatInvite#3eadb1bb hash:string
+messages.checkChatInvite109#c555c1db flags:int hash:flags.0?string chat_id:flags.1?int
+messages.getStickerSet#2619a90e stickerset:Object
+stickers.createStickerSet#f1036780 flags:int masks:flags.0?true animated:flags.1?true user_id:Object title:string short_name:string thumb:flags.2?Object stickers:Object
+stickers.removeStickerFromSet#f7760f51 sticker:Object
+stickers.changeStickerPosition#ffb6d4ca sticker:Object position:int
+stickers.addStickerToSet#8653febe stickerset:Object sticker:Object
+stickers.setStickerSetThumb#9a364e30 stickerset:Object thumb:Object
+emotion.createStickerSet#f33c759d flags:int masks:flags.0?true animated:flags.1?true creator:Object title:string short_name:string thumb:flags.2?Object stickers:Object voice:flags.3?true show_author:flags.4?true author:flags.4?Object allow_add_sticker:flags.5?true allow_share:flags.6?true set_type:flags.7?int
+emotion.addStickerPacks#18b6c71f flags:int set:Object stickers:Object as_alias:flags.0?int
+messages.installStickerSet#c78fe460 stickerset:Object archived:Object
+messages.getSavedGifs#83bf3d52 hash:int
+messages.getInlineBotResults#514e999d flags:int bot:Object peer:Object geo_point:flags.0?Object query:string offset:string
+messages.getMessageEditData#fda68d36 peer:Object id:int
+messages.getBotCallbackAnswer#810a9fec flags:int game:flags.1?true peer:Object msg_id:int data:flags.0?string
+messages.getFeaturedStickers#2dacca4f hash:int
+messages.getOldFeaturedStickers#7ed094a1 offset:int limit:int hash:long
+messages.getRecentStickers#5ea192c9 flags:int attached:flags.0?true hash:int
+messages.getArchivedStickers#57f17692 flags:int masks:flags.0?true offset_id:long limit:int
+messages.getAttachedStickers#cc5b67cc media:Object
+messages.getGameHighScores#e822649d peer:Object id:int user_id:Object
+messages.getInlineGameHighScores#0f635e1b id:Object user_id:Object
+messages.getWebPage#32ca8f91 url:string hash:int
+messages.getFavedStickers#21ce0b0e hash:int
+messages.uploadEncryptedFile#5057c497 peer:Object file:Object
+messages.searchStickerSets#c2b7d08b flags:int exclude_featured:flags.0?true q:string hash:int
+messages.getSplitRanges#1cff7e08 
+messages.getDialogUnreadMarks#22e24e22 
+messages.getOnlines#6e2be050 peer:Object
+messages.getStatsURL#812c2ae6 flags:int dark:flags.0?true peer:Object params:string
+messages.getEmojiKeywords#35a0e062 lang_code:string
+messages.getEmojiKeywordsDifference#1508b6af lang_code:string from_version:int
+messages.getEmojiKeywordsLanguages#4e9963b2 lang_codes:Vector<string>
+messages.getEmojiURL#d5b10c26 lang_code:string
+messages.getSearchCounters#732eef00 peer:Object filters:Object
+messages.requestUrlAuth#e33f5613 peer:Object msg_id:int button_id:int
+messages.acceptUrlAuth#f729ea98 flags:int write_allowed:flags.0?true peer:Object msg_id:int button_id:int
+messages.getPollVotes#b86e380e flags:int peer:Object id:int option:flags.0?string offset:flags.1?string limit:int
+messages.getBannedViaLinkList#e3783d45 flags:int chat_id:int
+messages.getDialogFilters#efd48c89 
+updates.getState#edd4882a 
+updates.getDifference#25939651 flags:int pts:int pts_total_limit:flags.0?int date:int qts:int
+updates.getChannelDifference#03173d78 flags:int force:flags.0?true channel:Object filter:Object pts:int limit:int
+photos.uploadProfilePhoto#4f32c098 file:Object
+photos.uploadProfilePhotoAlias#27f8353b file:Object as_alias:int
+photos.updateProfilePhoto#f0bb5152 id:Object
+photos.updateProfilePhotoAlias#b38149ef id:Object as_alias:int
+photos.getUserPhotos#91cd32a8 user_id:Object offset:int max_id:long limit:int
+photos.getUserPhotosSetByUser#91cd32a9 user_id:Object offset:int max_id:long limit:int
+upload.getFile#b15a9afc flags:int precise:flags.0?true cdn_supported:flags.1?true location:Object offset:int limit:int
+upload.getWebFile#24e6818d location:Object offset:int limit:int
+upload.getCdnFile#2000bcc3 file_token:string offset:int limit:int
+upload.reuploadCdnFile#9b2754a8 file_token:string request_token:string
+upload.getCdnFileHashes#4da54231 file_token:string offset:int
+upload.getFileHashes#c7025931 location:Object offset:int
+upload.startUploadFile#b304a510 file_id:long file_name:string file_size:int content_type:string
+upload.startUploadFileMultiPart#12728882 file_id:long file_name:string file_size:int mime_type:string
+upload.getLinkForParts#e1fe8b32 parts:Vector<int> key:string upload_id:string
+help.getConfig#c4f9186b 
+help.getNearestDc#1fb33026 
+help.getAppUpdate#522d5a7d source:string
+help.getInviteText#4d392343 
+help.getSupport#9cdf08cd 
+help.getCdnConfig#52029342 
+help.getRecentMeUrls#3dc0f114 referer:string
+help.getTermsOfServiceUpdate#2ca51fd1 
+help.getDeepLinkInfo#3fedc75f path:string
+help.getAppConfig#98914110 
+help.getPassportConfig#c661ad08 hash:int
+help.getSupportName#d360e72c 
+help.getUserInfo#038a08d3 user_id:Object
+help.editUserInfo#66b91b70 user_id:Object message:string entities:Object
+help.getPromoData#c0977421 
+channels.getParticipants#123e05e9 channel:Object filter:Object offset:int limit:int hash:int
+channels.getParticipant#546dd7a6 channel:Object user_id:Object
+channels.exportMessageLink#ceb77163 channel:Object id:int grouped:Object
+channels.getAdminLog#33ddf480 flags:int channel:Object q:string events_filter:flags.0?Object admins:flags.1?Object max_id:long min_id:long limit:int
+channels.getInactiveChannels#11e831ee 
+bots.sendCustomRequest#aa2769ed custom_method:string params:Object
+phone.getCallConfig#55451fa9 
+phone.getRoomConfig#c82a6470 
+payments.getPaymentForm#99f09745 msg_id:int
+payments.getPaymentReceipt#a092a980 msg_id:int
+payments.validateRequestedInfo#770a8e74 flags:int save:flags.0?true msg_id:int info:Object
+payments.sendPaymentForm#2b8879b3 flags:int msg_id:int requested_info_id:flags.0?string shipping_option_id:flags.1?string credentials:Object
+payments.getSavedInfo#227d824b 
+payments.getBankCardData#2e79d779 number:string
+phone.requestCall#42ff96ed flags:int video:flags.0?true user_id:Object random_id:int g_a_hash:string protocol:Object
+phone.acceptCall#3bd2b4a0 peer:Object g_b:string protocol:Object
+phone.confirmCall#2efe1722 peer:Object g_a:string key_fingerprint:long protocol:Object
+phone.getRoomCall#230b5e9e flags:int input_room_call:Object as_alias:flags.6?int
+phone.getParticipantsRoomCall#c9f1d285 flags:int input_room_call:Object as_alias:flags.6?int
+phone.getHistory#8a004143 flags:int offset_date:int limit:int hash:int
+phone.getCommonHistory#8631f76d flags:int offset_date:int limit:int user:Object actor_user_id:flags.1?int
+phone.getFullHistory#3c38cf05 flags:int input_room_call:Object actor_user_id:flags.1?int
+langpack.getLangPack#f2f2330a lang_pack:string lang_code:string
+langpack.getDifference#cd984aa5 lang_pack:string lang_code:string from_version:int
+langpack.getStrings#efea3803 lang_pack:string lang_code:string keys:Vector<string>
+langpack.getLanguages#42c6978f lang_pack:string
+langpack.getLanguage#6a596502 lang_pack:string lang_code:string
+stats.getBroadcastStats#ab42441a flags:int dark:flags.0?true channel:Object
+stats.loadAsyncGraph#621d5fa0 flags:int token:string x:flags.0?long
+stats.getMegagroupStats#dcdf8607 flags:int dark:flags.0?true channel:Object
+messages.getSuggestInvite#6e7be4b0 flags:int chat_id:flags.0?int filter:Object
+messages.getExportedChatInvites#a2b5a3f6 flags:int revoked:flags.3?true peer:Object admin_id:Object offset_date:flags.2?int offset_link:flags.2?string limit:int
+messages.getMessageReactionsList#89f8f7ef flags:int peer:Object id:int reaction:flags.1?Object offset_date:flags.2?int limit:int as_alias:flags.3?int
+phone.getCommonRecords#fd350539 flags:int offset_date:int limit:int user:Object actor_user_id:flags.1?int
+phone.exportInvite#d20e3877 flags:int type:Object video:flags.3?true recording:flags.4?true as_alias:flags.6?int
+messages.getSuggestInviteOpenApp#c70af528 
+emotion.updateStickerSet#ca2aa196 flags:int id:long show_author:flags.0?true author:flags.0?Object allow_add_sticker:flags.1?true creator:flags.2?Object title:flags.3?string thumb:flags.4?Object short_name:flags.5?string
+emotion.getStickerChatItemWaiting#06b9c211 sticker_set_id:long
+messages.getAllChatsByOwner#39c0eabd 
+auth.chatIdSendOtpNative#703a06ef account:string otp_func:string
+auth.chatIdLoginOtpNative#b8805b20 account:string method_send:string
+auth.chatIdCheckpasswd#923b49c0 account:string
+auth.chatIdConfirmRegistrationNative#87d66e9f account:string otp:string password:string url_confirm:string
+auth.chatIdCheckInformation#1f394b3a access_token:string check:string url_confirm:string
+auth.chatIdSetInformationUserNative#b712c978 check:string access_token:string fullname:string url_confirm:string
+auth.chatIdReSendOTPNative#0f8281ea account:string method_send:string
+auth.chatIdConfirmOtpNative#4ce91022 account:string otp:string url_confirm:string
+auth.chatIdQuickLogin#6a47f976 user_id:string account:string url_confirm:string
+auth.chatIdSendOTPUpdateNative#7a894a71 addinfo:string access_token:string update:string url_confirm:string
+auth.chatIdUpdateUserInfoNative#8e922e83 add_info:string access_token:string otp:string update:string url_confirm:string
+auth.chatIdRecoveryPass#36055fed account:string otp:string url_confirm:string
+auth.chatIdSetPasswdNative#ef0fe8b5 account:string access_token:string password:string otp:string url_confirm:string
+auth.chatIdChangePass#9025b04b account:string password:string new_password:string device_id:string access_token:string url_confirm:string
+auth.chatIdLoginNative#e49a1e67 account:string password:string url_confirm:string
+auth.chatIdFindAlluser#48441288 account:string url_confirm:string
+auth.chatIdCountLogin#42f8b8c5 data:string
+messages.getStatisticLabelEntities#d2e44072 flags:int used_recently:flags.0?true limit:flags.1?int cursor_primary:flags.2?int cursor_secondary:flags.3?string alias_id:flags.4?int
+rpc.result#f35c6d01 req_msg_id:long result:Object
+msg.container#73f1f8dc msg_id:long seq_no:int bytes:int body:Object
+channels.readHistory#017422e0 
