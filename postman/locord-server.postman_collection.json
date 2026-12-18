@@ -1,0 +1,1237 @@
+{
+  "info": {
+    "name": "locord-server",
+    "_postman_id": "0a72e66c-0cf0-4886-bf53-d9fc2fc21120",
+    "description": "REST + SSE của locord-server (backend Locord, cầu nối tới Lotus Chat qua MTProto).\n\nChạy: `locord-server [--port 3003] [--demo]` — chỉ nghe 127.0.0.1. Mặc định nói chuyện với máy chủ Lotus thật; `--demo` dùng dữ liệu mẫu trong RAM.\n\nMã hội thoại (`threadId`): user → `<id>`, nhóm thường → `-<id>`, channel/siêu nhóm → `-100<id>`. Phiên Lotus lưu ở `~/.config/Locord/lotus-session.json`; `sessionId` trong URL chỉ là placeholder (server chỉ có một phiên).\n\nEndpoint không có trong collection: GET → `{}`, phương thức khác → 501 `Tính năng này Locord chưa nối với Lotus Chat`.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:3003",
+      "type": "string"
+    },
+    {
+      "key": "sessionId",
+      "value": "lotus",
+      "type": "string"
+    },
+    {
+      "key": "threadId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "groupId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "userId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "msgId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reminderId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "vaultToken",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Healthz",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/healthz",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "healthz"
+              ]
+            },
+            "description": "Trả { ok, mode: \"lotus\" | \"demo\", loggedIn }."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Session",
+      "item": [
+        {
+          "name": "Register (QR login — SSE)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/register",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "register"
+              ]
+            },
+            "description": "Đăng nhập QR: auth.exportLoginToken → SSE `qrcode` (kt://login?token=…), quét bằng app Lotus trên điện thoại → `success`. Bản demo trả `success` {sessionId: \"demo\"} ngay."
+          }
+        },
+        {
+          "name": "Session status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}"
+              ]
+            },
+            "description": "Trả { isLoggedIn }."
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}"
+              ]
+            },
+            "description": "Đăng xuất, xoá phiên Lotus đã lưu."
+          }
+        },
+        {
+          "name": "Session info (profile)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/info",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "info"
+              ]
+            },
+            "description": "Trả { data: { profile } } của chính mình."
+          }
+        },
+        {
+          "name": "Me",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/me",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "me"
+              ]
+            },
+            "description": "Trả { ids: [id], userId, displayName }."
+          }
+        },
+        {
+          "name": "Backfill (no-op)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/backfill",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "backfill"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "description": "Giữ tương thích với GUI — luôn trả { ok: true }."
+          }
+        },
+        {
+          "name": "Realtime events (SSE)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/events",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "events"
+              ]
+            },
+            "description": "SSE: tin mới (`message`), `reaction`, `undo`, `pin_changed`, `secure_folder_changed`… Keep-alive `: ping` mỗi 15s."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Conversations & Messages",
+      "item": [
+        {
+          "name": "List conversations",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/conversations",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "conversations"
+              ]
+            },
+            "description": "messages.getDialogs. Hội thoại trong kho bảo mật không xuất hiện ở đây."
+          }
+        },
+        {
+          "name": "Get messages (history)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Vault-Token",
+                "value": "{{vaultToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/messages?threadId={{threadId}}&limit=50",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "messages"
+              ],
+              "query": [
+                {
+                  "key": "threadId",
+                  "value": "{{threadId}}",
+                  "description": "BẮT BUỘC."
+                },
+                {
+                  "key": "limit",
+                  "value": "50",
+                  "description": "Mặc định 50 (30 khi có `types`)."
+                },
+                {
+                  "key": "beforeTs",
+                  "value": "",
+                  "description": "Phân trang lùi theo ts.",
+                  "disabled": true
+                },
+                {
+                  "key": "types",
+                  "value": "chat.photo,chat.video.msg",
+                  "description": "Lọc media (lưới Ảnh / Video / File / Link).",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "messages.getHistory, mới nhất trước. Phân trang lùi bằng `beforeTs`.\n\nCó `types` → lọc media bằng messages.search: chứa `file`/`doc` → tài liệu, `link`/`url` → link, `photo` / `video` / cả hai → ảnh / video.\n\nHội thoại đang bị ẩn trong kho bảo mật → 403 nếu thiếu header `X-Vault-Token` còn hạn."
+          }
+        },
+        {
+          "name": "Search messages",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/search-messages?q=xin chao&limit=40",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "search-messages"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "xin chao",
+                  "description": "Từ khoá."
+                },
+                {
+                  "key": "threadId",
+                  "value": "{{threadId}}",
+                  "description": "Giới hạn trong một hội thoại.",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "40",
+                  "description": "Mặc định 40."
+                }
+              ]
+            },
+            "description": "Tìm theo nội dung, toàn bộ hoặc trong `threadId`."
+          }
+        },
+        {
+          "name": "Send text message",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Vault-Token",
+                "value": "{{vaultToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/send",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "send"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{threadId}}\",\n  \"message\": \"Xin chào từ Locord\"\n}"
+            },
+            "description": "messages.sendMessage — chỉ gửi văn bản (file/ảnh → 501). Trả lời một tin: thêm `\"quote\": {\"msgId\": ...}`. Hội thoại ẩn trong kho bảo mật cần header `X-Vault-Token` (demo)."
+          }
+        },
+        {
+          "name": "Send reaction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/send-reaction",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "send-reaction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{threadId}}\",\n  \"msgId\": \"{{msgId}}\",\n  \"icon\": \"👍\",\n  \"remove\": false\n}"
+            },
+            "description": "Thả / bỏ (`remove: true`) cảm xúc cho một tin."
+          }
+        },
+        {
+          "name": "Undo message (demo only)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/undo-message",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "undo-message"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{threadId}}\",\n  \"msgId\": \"{{msgId}}\",\n  \"cliMsgId\": \"\"\n}"
+            },
+            "description": "Chỉ có ở chế độ `--demo`; bản Lotus trả 501."
+          }
+        },
+        {
+          "name": "Mark read",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/read",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "read"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{threadId}}\"\n}"
+            },
+            "description": "messages.readHistory / channels.readHistory."
+          }
+        },
+        {
+          "name": "Mark all read (no-op)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/read-all",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "read-all"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "description": "Luôn trả { ok: true }."
+          }
+        },
+        {
+          "name": "Typing (no-op)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/typing",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "typing"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{threadId}}\"\n}"
+            },
+            "description": "Luôn trả { ok: true }."
+          }
+        },
+        {
+          "name": "Unread mark (demo only)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/unread-mark",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "unread-mark"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{threadId}}\"\n}"
+            },
+            "description": "Chỉ có ở chế độ `--demo` (no-op)."
+          }
+        },
+        {
+          "name": "Pin / unpin conversation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/pin-conversation",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "pin-conversation"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{threadId}}\",\n  \"pin\": true\n}"
+            },
+            "description": "`pin` mặc định true."
+          }
+        },
+        {
+          "name": "Pinned conversations",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/pinned-conversations",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "pinned-conversations"
+              ]
+            },
+            "description": "Trả { pinned: [convId] }."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Users & Contacts",
+      "item": [
+        {
+          "name": "List contacts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/contacts",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "contacts"
+              ]
+            }
+          }
+        },
+        {
+          "name": "User info",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/user-info",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "user-info"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
+            },
+            "description": "Hồ sơ từ bộ nhớ đệm users."
+          }
+        },
+        {
+          "name": "Friend status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/friend-request/{{userId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "friend-request",
+                "{{userId}}"
+              ]
+            },
+            "description": "Trả { data: { is_friend, is_requesting: 0, is_requested: 0 } } — dựa vào cờ `contact` / `mutual_contact` của user Lotus."
+          }
+        },
+        {
+          "name": "Mutual groups",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/mutual-groups/{{userId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "mutual-groups",
+                "{{userId}}"
+              ]
+            },
+            "description": "messages.getCommonChats. Trả { groups: [{groupId, name, avatar}] }."
+          }
+        },
+        {
+          "name": "User QR / profile link",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/user-qr/{{userId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "user-qr",
+                "{{userId}}"
+              ]
+            },
+            "description": "Lotus không có ảnh QR danh thiếp → trả { data: { qr: \"\", link: \"https://lotuschat.vn/w/<username>\" } } (link rỗng nếu chưa đặt username)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Groups",
+      "item": [
+        {
+          "name": "Group info",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/groups/{{groupId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "groups",
+                "{{groupId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Group members",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group/{{groupId}}/members",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group",
+                "{{groupId}}",
+                "members"
+              ]
+            },
+            "description": "Trả { members, groupPrivacy }."
+          }
+        },
+        {
+          "name": "Group members by ids",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group-members",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group-members"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"memberIds\": [\n    \"{{userId}}\"\n  ]\n}"
+            },
+            "description": "Hồ sơ nhiều người (từ cache users). Trả { members }."
+          }
+        },
+        {
+          "name": "Group invite link",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group/{{groupId}}/invite-link",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group",
+                "{{groupId}}",
+                "invite-link"
+              ]
+            },
+            "description": "Link mời hiện có (chatFull.exported_invite), không có thì tạo mới. Trả { link }."
+          }
+        },
+        {
+          "name": "Add members",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group-member/add",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group-member",
+                "add"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"memberIds\": [\n    \"{{userId}}\"\n  ]\n}"
+            }
+          }
+        },
+        {
+          "name": "Rename group",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group/name",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group",
+                "name"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"name\": \"Tên nhóm mới\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reminders",
+      "description": "Nhắc hẹn Lotus: tạo / sửa / huỷ bằng cách nhắn Lota (bot nhắc lịch); bản sao lưu trên máy.",
+      "item": [
+        {
+          "name": "List reminders",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reminders?",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reminders"
+              ],
+              "query": [
+                {
+                  "key": "threadId",
+                  "value": "{{threadId}}",
+                  "description": "Lọc theo hội thoại.",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Bỏ `threadId` → lấy tất cả."
+          }
+        },
+        {
+          "name": "Reminders inbox",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reminders/inbox",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reminders",
+                "inbox"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create reminder",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reminder",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reminder"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{threadId}}\",\n  \"title\": \"Họp team\",\n  \"emoji\": \"⏰\",\n  \"startTime\": 1800000000000,\n  \"repeat\": 0\n}"
+            },
+            "description": "Trả { ok, data: { reminderId }, lotaReply }."
+          }
+        },
+        {
+          "name": "Edit reminder",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reminder",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reminder"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"topicId\": \"{{reminderId}}\",\n  \"title\": \"Họp team (sửa)\",\n  \"startTime\": 1800000000000,\n  \"repeat\": 0\n}"
+            }
+          }
+        },
+        {
+          "name": "Remove reminder",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reminder",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reminder"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reminderId\": \"{{reminderId}}\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Secure folder (kho bảo mật)",
+      "description": "Ẩn hội thoại sau mã khoá. `unlock` trả `token` (hạn 15 phút) — gán vào biến `vaultToken`; các request cần mở kho gửi header `X-Vault-Token`.",
+      "item": [
+        {
+          "name": "Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/secure-folder",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "secure-folder"
+              ]
+            },
+            "description": "Trả { hasPassword, hiddenIds, lockedUntil, pinLength }."
+          }
+        },
+        {
+          "name": "Set password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/secure-folder/password",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "secure-folder",
+                "password"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"password\": \"123456\"\n}"
+            },
+            "description": "Đặt mã lần đầu."
+          }
+        },
+        {
+          "name": "Change password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/secure-folder/password/change",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "secure-folder",
+                "password",
+                "change"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"current\": \"123456\",\n  \"password\": \"654321\"\n}"
+            },
+            "description": "Đổi mã → mọi token đang mở bị huỷ."
+          }
+        },
+        {
+          "name": "Delete password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/secure-folder/password/delete",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "secure-folder",
+                "password",
+                "delete"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"current\": \"123456\"\n}"
+            },
+            "description": "Bỏ mã → trả mọi hội thoại về danh sách chính."
+          }
+        },
+        {
+          "name": "Request OTP (forgot password)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/secure-folder/otp",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "secure-folder",
+                "otp"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "description": "Demo: OTP in ra log server. Bản Lotus: chưa hỗ trợ."
+          }
+        },
+        {
+          "name": "Reset password with OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/secure-folder/password/reset",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "secure-folder",
+                "password",
+                "reset"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"otp\": \"000000\",\n  \"password\": \"123456\"\n}"
+            },
+            "description": "Demo only."
+          }
+        },
+        {
+          "name": "Unlock",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/secure-folder/unlock",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "secure-folder",
+                "unlock"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"password\": \"123456\"\n}"
+            },
+            "description": "Trả { token, expiresAt, conversations } — copy `token` vào biến `vaultToken`."
+          }
+        },
+        {
+          "name": "Lock",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Vault-Token",
+                "value": "{{vaultToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/secure-folder/lock",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "secure-folder",
+                "lock"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "description": "Huỷ token trong header `X-Vault-Token`."
+          }
+        },
+        {
+          "name": "Hide / unhide conversation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Vault-Token",
+                "value": "{{vaultToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/secure-folder/hide",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "secure-folder",
+                "hide"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{threadId}}\",\n  \"hide\": true\n}"
+            },
+            "description": "`hide: true` ẩn vào kho (ai cũng làm được); `hide: false` lấy ra — cần token còn hạn."
+          }
+        }
+      ]
+    }
+  ]
+}

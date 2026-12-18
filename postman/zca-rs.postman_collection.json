@@ -6,11 +6,56 @@
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "base_url", "value": "http://localhost:29467", "type": "string" },
-    { "key": "sessionId", "value": "", "type": "string" },
-    { "key": "groupId", "value": "", "type": "string" },
-    { "key": "userId", "value": "", "type": "string" },
-    { "key": "pollId", "value": "", "type": "string" }
+    {
+      "key": "base_url",
+      "value": "http://localhost:29467",
+      "type": "string"
+    },
+    {
+      "key": "sessionId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "groupId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "userId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "pollId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "msgId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "cliMsgId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reminderId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "scheduledId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "bankAccountId",
+      "value": "",
+      "type": "string"
+    }
   ],
   "item": [
     {
@@ -21,8 +66,34 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/healthz", "host": ["{{base_url}}"], "path": ["healthz"] },
+            "url": {
+              "raw": "{{base_url}}/healthz",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "healthz"
+              ]
+            },
             "description": "Kiểm tra server sống. Trả {status, message, version}."
+          }
+        },
+        {
+          "name": "Debug logs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/debug/logs",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "debug",
+                "logs"
+              ]
+            },
+            "description": "Log server (lần chạy trước + hiện tại, mỗi phần tối đa 16 MB) dạng text/plain — dùng cho tính năng xuất debug dump. 404 nếu server chưa ghi log ra file."
           }
         }
       ]
@@ -35,7 +106,16 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/register", "host": ["{{base_url}}"], "path": ["session", "register"] },
+            "url": {
+              "raw": "{{base_url}}/session/register",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "register"
+              ]
+            },
             "description": "Đăng nhập bằng QR. Trả Server-Sent Events:\n- event `qrcode`: { qrCode (data:image/png;base64,...), sessionId }\n- event `success`: { sessionId }\n- event `close`\n- event `error`: { message, code }\n\nQuét QR trên điện thoại. Lấy `sessionId` gán vào biến collection."
           }
         },
@@ -44,7 +124,16 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}"] }
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}"
+              ]
+            }
           }
         },
         {
@@ -52,7 +141,16 @@
           "request": {
             "method": "DELETE",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}"] },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}"
+              ]
+            },
             "description": "Dừng listener, soft-delete credentials, xoá khỏi registry."
           }
         },
@@ -60,9 +158,27 @@
           "name": "Reconnect",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/reconnect", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "reconnect"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reconnect",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reconnect"
+              ]
+            },
             "description": "Đăng nhập lại bằng credentials đã lưu trong SQLite."
           }
         },
@@ -70,9 +186,27 @@
           "name": "Auto-reconnect by id",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/auto-reconnect", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "auto-reconnect"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/auto-reconnect",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "auto-reconnect"
+              ]
+            }
           }
         },
         {
@@ -80,7 +214,17 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/info", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "info"] }
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/info",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "info"
+              ]
+            }
           }
         },
         {
@@ -88,8 +232,65 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/decode/{{sessionId}}", "host": ["{{base_url}}"], "path": ["session", "decode", "{{sessionId}}"] },
+            "url": {
+              "raw": "{{base_url}}/session/decode/{{sessionId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "decode",
+                "{{sessionId}}"
+              ]
+            },
             "description": "Giải mã Snowflake sessionId → {timestamp, domainId, sequence}."
+          }
+        },
+        {
+          "name": "Backfill offline messages",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/backfill",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "backfill"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "description": "App chủ động xin bù tin offline (phân trang). Cần khi app khởi động mà phiên ĐANG LIVE (không reconnect → backfill không tự kích hoạt). Trả { success, message: \"Backfill triggered\" }."
+          }
+        },
+        {
+          "name": "Me (own ids)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/me",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "me"
+              ]
+            },
+            "description": "Id của chính mình (uid dài + các id ngắn) và tên hiển thị. Trả { uid, ids, names } — client dùng để bỏ qua tin do mình gửi khi báo thông báo."
           }
         }
       ]
@@ -101,9 +302,27 @@
           "name": "Send message (text)",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"message\": \"Xin chào từ zca-rs\",\n  \"ttl\": 0\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/send", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "send"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"message\": \"Xin chào từ zca-rs\",\n  \"ttl\": 0\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/send",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "send"
+              ]
+            },
             "description": "Gửi tin nhắn text. `type`: \"user\" hoặc \"group\". Có thể kèm `mentions`, `quote`, `ttl`.\n\nGửi ĐÍNH KÈM: thêm `\"attachments\": [\"https://.../file\"]` (server tải URL rồi upload). Hỗ trợ ảnh (jpg/png/webp — ≥2 ảnh gom thành cụm), video (mp4), và file khác (pdf…). Với 1 ảnh, `message` là caption; nhiều ảnh/video/file thì `message` gửi riêng trước."
           }
         },
@@ -111,9 +330,27 @@
           "name": "Typing event",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"destType\": 3\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/typing", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "typing"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"destType\": 3\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/typing",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "typing"
+              ]
+            },
             "description": "Gửi trạng thái đang nhập. `destType` chỉ cần cho thread user (3 = User)."
           }
         },
@@ -121,9 +358,27 @@
           "name": "Undo message",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"msgId\": \"<globalMsgId>\",\n  \"cliMsgId\": \"<cliMsgId>\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/undo-message", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "undo-message"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"msgId\": \"<globalMsgId>\",\n  \"cliMsgId\": \"<cliMsgId>\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/undo-message",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "undo-message"
+              ]
+            },
             "description": "Thu hồi tin nhắn đã gửi."
           }
         },
@@ -131,27 +386,81 @@
           "name": "Send link",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"link\": \"https://example.com\",\n  \"msg\": \"Xem link này\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/send-link", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "send-link"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"link\": \"https://example.com\",\n  \"msg\": \"Xem link này\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/send-link",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "send-link"
+              ]
+            }
           }
         },
         {
           "name": "Send sticker",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"stickerId\": \"<stickerId>\",\n  \"cateId\": \"<cateId>\",\n  \"stickerType\": \"7\",\n  \"message\": \"\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/send-sticker", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "send-sticker"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"stickerId\": \"<stickerId>\",\n  \"cateId\": \"<cateId>\",\n  \"stickerType\": \"7\",\n  \"message\": \"\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/send-sticker",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "send-sticker"
+              ]
+            }
           }
         },
         {
           "name": "Send video",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"videoUrl\": \"https://www.w3schools.com/html/mov_bbb.mp4\",\n  \"thumbnailUrl\": \"https://peach.blender.org/wp-content/uploads/title_anouncement.jpg\",\n  \"duration\": 10000,\n  \"width\": 320,\n  \"height\": 176\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/send-video", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "send-video"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"videoUrl\": \"https://www.w3schools.com/html/mov_bbb.mp4\",\n  \"thumbnailUrl\": \"https://peach.blender.org/wp-content/uploads/title_anouncement.jpg\",\n  \"duration\": 10000,\n  \"width\": 320,\n  \"height\": 176\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/send-video",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "send-video"
+              ]
+            },
             "description": "Gửi video qua URL đã host (không upload file). Cần videoUrl + thumbnailUrl."
           }
         },
@@ -159,18 +468,166 @@
           "name": "Send card (contact)",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"userId\": \"<contactUserId>\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/send-card", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "send-card"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"userId\": \"<contactUserId>\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/send-card",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "send-card"
+              ]
+            }
           }
         },
         {
           "name": "Send bank card",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"binBank\": \"970436\",\n  \"numAccBank\": \"0123456789\",\n  \"nameAccBank\": \"NGUYEN VAN A\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/send-bank-card", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "send-bank-card"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"binBank\": \"970436\",\n  \"numAccBank\": \"0123456789\",\n  \"nameAccBank\": \"NGUYEN VAN A\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/send-bank-card",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "send-bank-card"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Send GIF",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/send-gif",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "send-gif"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"href\": \"https://.../gif.gif\",\n  \"thumb\": \"\",\n  \"width\": 200,\n  \"height\": 200,\n  \"contentId\": \"\",\n  \"src\": 0\n}"
+            },
+            "description": "Gửi GIF theo URL (kết quả từ `POST /media` kind gifSearch/gifTrending…). Bắt buộc `threadId`, `href`; `thumb` bỏ trống → dùng `href`."
+          }
+        },
+        {
+          "name": "Send reaction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/send-reaction",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "send-reaction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"msgId\": \"{{msgId}}\",\n  \"cliMsgId\": \"{{cliMsgId}}\",\n  \"icon\": \"/-heart\",\n  \"remove\": false\n}"
+            },
+            "description": "Bày tỏ cảm xúc với một tin. Bắt buộc `threadId`, `msgId`, `cliMsgId`, `icon`. Tuỳ chọn `rType`, `source`; `remove: true` để bỏ reaction."
+          }
+        },
+        {
+          "name": "Forward message",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/forward-message",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "forward-message"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadIds\": [\n    \"{{userId}}\"\n  ],\n  \"type\": \"user\",\n  \"message\": \"Nội dung chuyển tiếp\",\n  \"ttl\": 0\n}"
+            },
+            "description": "Chuyển tiếp một tin tới nhiều hội thoại. Bắt buộc `threadIds` (mảng không rỗng) và `message` (trừ khi có `mediaInfo` object). Tuỳ chọn `ttl`, `reference`, `mediaInfo`, `mediaType`."
+          }
+        },
+        {
+          "name": "Media picker (stickers / GIF)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/media",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "media"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"kind\": \"gifSearch\",\n  \"keyword\": \"hello\",\n  \"id\": 0,\n  \"offset\": 0,\n  \"limit\": 30\n}"
+            },
+            "description": "Truy vấn kho sticker / GIF của Zalo cho picker; trả NGUYÊN dữ liệu Zalo trong `data`.\n\n`kind`: stickerCategories | stickerCategory (id) | stickerCategoryInfo (id) | stickerSearch (keyword) | gifTrending | gifSearch (keyword) | gifCategories | gifsByCategory (id).\n`limit` 1..100 (mặc định 30)."
           }
         }
       ]
@@ -182,18 +639,54 @@
           "name": "Get user info",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"userId\": \"{{userId}}\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/user-info", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "user-info"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/user-info",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "user-info"
+              ]
+            }
           }
         },
         {
           "name": "Find user by phone",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"phoneNumber\": \"0987654321\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/find-user", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "find-user"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phoneNumber\": \"0987654321\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/find-user",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "find-user"
+              ]
+            }
           }
         },
         {
@@ -201,25 +694,71 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/friends", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "friends"] }
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/friends",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "friends"
+              ]
+            }
           }
         },
         {
           "name": "Send friend request",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"message\": \"Kết bạn nhé\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/friend-request", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "friend-request"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"message\": \"Kết bạn nhé\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/friend-request",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "friend-request"
+              ]
+            }
           }
         },
         {
           "name": "Undo friend request",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"userId\": \"{{userId}}\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/undo-friend-request", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "undo-friend-request"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/undo-friend-request",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "undo-friend-request"
+              ]
+            },
             "description": "Thu hồi lời mời kết bạn đã gửi tới userId."
           }
         },
@@ -228,7 +767,365 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/friend-request/{{userId}}", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "friend-request", "{{userId}}"] }
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/friend-request/{{userId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "friend-request",
+                "{{userId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get OA info",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/oa-info",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "oa-info"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": [\n    \"{{userId}}\"\n  ]\n}"
+            },
+            "description": "Resolve Official Account / doanh nghiệp theo id (getprofiles/v2 không trả OA). `userId`: string hoặc mảng; phần sau `_` bị bỏ. Cache tên+avatar."
+          }
+        },
+        {
+          "name": "Probe noise id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/noise-id",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "noise-id"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fids\": [\n    \"{{userId}}\"\n  ],\n  \"gids\": [\n    \"{{groupId}}\"\n  ]\n}"
+            },
+            "description": "Gọi get_noise_id cho danh sách friend id (`fids`) và group id (`gids`)."
+          }
+        },
+        {
+          "name": "Find user by link",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/find-user-by-link",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "find-user-by-link"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"link\": \"https://zalo.me/...\"\n}"
+            },
+            "description": "Tìm người dùng theo link Zalo (zalo.me/...). Bắt buộc `link`."
+          }
+        },
+        {
+          "name": "User QR",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/user-qr/{{userId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "user-qr",
+                "{{userId}}"
+              ]
+            },
+            "description": "Mã QR danh thiếp của một người. Trả { data: { qr: \"<url ảnh QR>\" } }."
+          }
+        },
+        {
+          "name": "Remove friend",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/remove-friend",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "remove-friend"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
+            },
+            "description": "Huỷ kết bạn; thành công → xoá khỏi danh bạ cache."
+          }
+        },
+        {
+          "name": "Block user",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/block-user",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "block-user"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Unblock user",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/unblock-user",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "unblock-user"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Block / unblock OA",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/block-oa",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "block-oa"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"block\": true\n}"
+            },
+            "description": "Chặn / bỏ chặn Official Account. `block` mặc định true."
+          }
+        },
+        {
+          "name": "Change friend alias",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/friend-alias",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "friend-alias"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"alias\": \"Biệt danh\"\n}"
+            },
+            "description": "Đặt biệt danh. `alias` rỗng → xoá biệt danh."
+          }
+        },
+        {
+          "name": "Remove friend alias",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/friend-alias",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "friend-alias"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Received friend requests",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/friend-requests",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "friend-requests"
+              ]
+            },
+            "description": "Lời mời kết bạn ĐÃ NHẬN. Trả { count, requests: [{userId, name, avatar, message, time, seen}] }."
+          }
+        },
+        {
+          "name": "Accept friend request",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/friend-requests/{{userId}}/accept",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "friend-requests",
+                "{{userId}}",
+                "accept"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"\",\n  \"avatar\": \"\"\n}"
+            },
+            "description": "Chấp nhận lời mời. Body tuỳ chọn `{name, avatar}` để ghi luôn vào danh bạ."
+          }
+        },
+        {
+          "name": "Reject friend request",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/friend-requests/{{userId}}/reject",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "friend-requests",
+                "{{userId}}",
+                "reject"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
           }
         }
       ]
@@ -241,7 +1138,17 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/groups", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "groups"] }
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/groups",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "groups"
+              ]
+            }
           }
         },
         {
@@ -249,16 +1156,45 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/groups/{{groupId}}", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "groups", "{{groupId}}"] }
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/groups/{{groupId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "groups",
+                "{{groupId}}"
+              ]
+            }
           }
         },
         {
           "name": "Get group members info",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"memberIds\": [\"{{userId}}\"]\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/group-members", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "group-members"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"memberIds\": [\"{{userId}}\"]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group-members",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group-members"
+              ]
+            },
             "description": "Lấy profile của các thành viên theo danh sách uid."
           }
         },
@@ -266,54 +1202,168 @@
           "name": "Create group",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Nhóm mới\",\n  \"members\": [\"{{userId}}\"]\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/group/create", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "group", "create"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Nhóm mới\",\n  \"members\": [\"{{userId}}\"]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group/create",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group",
+                "create"
+              ]
+            }
           }
         },
         {
           "name": "Add member to group",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"memberIds\": [\"{{userId}}\"]\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/group-member/add", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "group-member", "add"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"memberIds\": [\"{{userId}}\"]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group-member/add",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group-member",
+                "add"
+              ]
+            }
           }
         },
         {
           "name": "Remove member from group",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"memberIds\": [\"{{userId}}\"]\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/group-member/remove", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "group-member", "remove"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"memberIds\": [\"{{userId}}\"]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group-member/remove",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group-member",
+                "remove"
+              ]
+            }
           }
         },
         {
           "name": "Disperse group",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"groupId\": \"{{groupId}}\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/group/disperse", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "group", "disperse"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"groupId\": \"{{groupId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group/disperse",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group",
+                "disperse"
+              ]
+            }
           }
         },
         {
           "name": "Change group name",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"name\": \"Tên nhóm mới\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/group/name", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "group", "name"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"name\": \"Tên nhóm mới\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group/name",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group",
+                "name"
+              ]
+            }
           }
         },
         {
           "name": "Change group avatar",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"avatarSource\": \"https://www.w3schools.com/w3images/lights.jpg\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/group/avatar", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "group", "avatar"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"avatarSource\": \"https://www.w3schools.com/w3images/lights.jpg\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group/avatar",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group",
+                "avatar"
+              ]
+            },
             "description": "Đổi avatar nhóm — tải ảnh từ avatarSource (URL/path) rồi upload multipart."
           }
         },
@@ -321,9 +1371,29 @@
           "name": "Enable group link",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"groupId\": \"{{groupId}}\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/group/link/enable", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "group", "link", "enable"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"groupId\": \"{{groupId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group/link/enable",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group",
+                "link",
+                "enable"
+              ]
+            }
           }
         }
       ]
@@ -335,27 +1405,83 @@
           "name": "Create poll",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"question\": \"Ăn gì trưa nay?\",\n  \"options\": [\"Cơm\", \"Phở\", \"Bún\"],\n  \"expiredTime\": 0,\n  \"pinAct\": false,\n  \"allowMultiChoices\": false,\n  \"allowAddNewOption\": true,\n  \"hideVotePreview\": false,\n  \"isAnonymous\": false\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/poll", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "poll"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"groupId\": \"{{groupId}}\",\n  \"question\": \"Ăn gì trưa nay?\",\n  \"options\": [\"Cơm\", \"Phở\", \"Bún\"],\n  \"expiredTime\": 0,\n  \"pinAct\": false,\n  \"allowMultiChoices\": false,\n  \"allowAddNewOption\": true,\n  \"hideVotePreview\": false,\n  \"isAnonymous\": false\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/poll",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "poll"
+              ]
+            }
           }
         },
         {
           "name": "Poll details",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"pollId\": \"{{pollId}}\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/poll/details", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "poll", "details"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pollId\": \"{{pollId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/poll/details",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "poll",
+                "details"
+              ]
+            }
           }
         },
         {
           "name": "Lock poll",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"pollId\": \"{{pollId}}\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/poll/lock", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "poll", "lock"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pollId\": \"{{pollId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/poll/lock",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "poll",
+                "lock"
+              ]
+            }
           }
         }
       ]
@@ -367,18 +1493,54 @@
           "name": "Sticker details",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"stickerIds\": [123, 456]\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/stickers", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "stickers"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stickerIds\": [123, 456]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/stickers",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "stickers"
+              ]
+            }
           }
         },
         {
           "name": "Suggest stickers by keyword",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"keyword\": \"haha\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/suggest-stickers", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "suggest-stickers"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"keyword\": \"haha\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/suggest-stickers",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "suggest-stickers"
+              ]
+            }
           }
         }
       ]
@@ -390,9 +1552,27 @@
           "name": "Make call (ring)",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"video\": false\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/call", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "call"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"video\": false\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/call",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "call"
+              ]
+            },
             "description": "Khởi tạo cuộc gọi (đổ chuông máy bên kia) → trả { callId, config(servers/sessId/rtpIP) }.\n\nLƯU Ý: chỉ là SIGNALING. Media (audio/video) do module native ZRTC/RTP của Zalo xử lý — KHÔNG port (cuộc gọi đổ chuông nhưng không có tiếng). Dùng callId trả về để end/cancel. `video:true` = gọi video."
           }
         },
@@ -400,9 +1580,28 @@
           "name": "End call",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"callId\": 0\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/call/end", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "call", "end"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"callId\": 0\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/call/end",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "call",
+                "end"
+              ]
+            },
             "description": "Kết thúc cuộc gọi đang diễn ra (callId từ make-call)."
           }
         },
@@ -410,10 +1609,58 @@
           "name": "Cancel call",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"callId\": 0,\n  \"video\": false\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/call/cancel", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "call", "cancel"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"callId\": 0,\n  \"video\": false\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/call/cancel",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "call",
+                "cancel"
+              ]
+            },
             "description": "Huỷ cuộc gọi đi trước khi được trả lời."
+          }
+        },
+        {
+          "name": "Answer call",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/call/answer",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "call",
+                "answer"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callerId\": \"{{userId}}\",\n  \"callId\": 0,\n  \"rtpAddress\": \"\",\n  \"rtcpAddress\": \"\",\n  \"sessionId\": \"\",\n  \"video\": false\n}"
+            },
+            "description": "Nhận cuộc gọi đến (chỉ signaling, không media). Lấy `callId`, `rtpAddress`, `rtcpAddress`, `sessionId` từ config của event `call` đến. Alias: `userId`/`rtpIP`/`rtcpIP`/`sessId`."
           }
         }
       ]
@@ -426,7 +1673,17 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/labels", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "labels"] }
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/labels",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "labels"
+              ]
+            }
           }
         }
       ]
@@ -439,34 +1696,98 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/quick-messages", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "quick-messages"] }
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/quick-messages",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "quick-messages"
+              ]
+            }
           }
         },
         {
           "name": "Tạo tin nhắn nhanh",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"keyword\": \"chao\",\n  \"title\": \"Xin chào, rất vui được hỗ trợ bạn!\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/quick-message", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "quick-message"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"keyword\": \"chao\",\n  \"title\": \"Xin chào, rất vui được hỗ trợ bạn!\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/quick-message",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "quick-message"
+              ]
+            }
           }
         },
         {
           "name": "Sửa tin nhắn nhanh",
           "request": {
             "method": "PUT",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"itemId\": 123456,\n  \"keyword\": \"chao\",\n  \"title\": \"Xin chào (đã cập nhật)\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/quick-message", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "quick-message"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"itemId\": 123456,\n  \"keyword\": \"chao\",\n  \"title\": \"Xin chào (đã cập nhật)\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/quick-message",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "quick-message"
+              ]
+            }
           }
         },
         {
           "name": "Xoá tin nhắn nhanh",
           "request": {
             "method": "DELETE",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"itemIds\": [123456]\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/quick-message", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "quick-message"] }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"itemIds\": [123456]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/quick-message",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "quick-message"
+              ]
+            }
           }
         }
       ]
@@ -478,9 +1799,27 @@
           "name": "Sync messages from phone (SSE)",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"timeoutMs\": 300000\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/sync-messages", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "sync-messages"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"timeoutMs\": 300000\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/sync-messages",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "sync-messages"
+              ]
+            },
             "description": "Đồng bộ tin nhắn từ điện thoại → giải mã ZDB4 → lưu SQLite. Trả Server-Sent Events: `start` / `progress` / `done` / `error`. Cần xác nhận 'Đồng bộ' trên điện thoại."
           }
         }
@@ -495,7 +1834,17 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/conversations", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "conversations"] },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/conversations",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "conversations"
+              ]
+            },
             "description": "Danh sách hội thoại: mỗi `conv_id` một dòng gồm tin nhắn mới nhất + `messageCount`, sắp xếp hội thoại mới nhất lên đầu. Trả { conversations: [...], count }.\n\nMỗi conversation: { convId, threadType (0=user,1=group), msgId, cliMsgId, fromId, msgType, type, content, ttl, ts, messageCount, **name**, **avatar** }.\n\n`name`/`avatar` được resolve từ cache: user → bảng `profiles`, nhóm → bảng `groups` (nạp sẵn sau đăng nhập và khi gọi /friends, /groups, /user-info). Rỗng nếu chưa có dữ liệu — gọi các endpoint đó để populate."
           }
         },
@@ -506,12 +1855,31 @@
             "header": [],
             "url": {
               "raw": "{{base_url}}/session/{{sessionId}}/messages?threadId={{userId}}&limit=50",
-              "host": ["{{base_url}}"],
-              "path": ["session", "{{sessionId}}", "messages"],
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "messages"
+              ],
               "query": [
-                { "key": "threadId", "value": "{{userId}}", "description": "conv_id của thread (userId hoặc groupId). BẮT BUỘC." },
-                { "key": "limit", "value": "50", "description": "Số tin tối đa (1..=200, mặc định 50)." },
-                { "key": "beforeTs", "value": "", "description": "Phân trang lùi: chỉ lấy tin có ts < giá trị này (dùng ts của tin cũ nhất trang trước). 0/bỏ trống = mới nhất.", "disabled": true }
+                {
+                  "key": "threadId",
+                  "value": "{{userId}}",
+                  "description": "conv_id của thread (userId hoặc groupId). BẮT BUỘC."
+                },
+                {
+                  "key": "limit",
+                  "value": "50",
+                  "description": "Số tin tối đa (1..=200, mặc định 50)."
+                },
+                {
+                  "key": "beforeTs",
+                  "value": "",
+                  "description": "Phân trang lùi: chỉ lấy tin có ts < giá trị này (dùng ts của tin cũ nhất trang trước). 0/bỏ trống = mới nhất.",
+                  "disabled": true
+                }
               ]
             },
             "description": "Lịch sử tin nhắn của một thread, mới nhất trước. Trả { threadId, messages: [...], count }.\n\nPhân trang: lấy `ts` của phần tử cuối (cũ nhất) trong `messages` rồi truyền lại vào `beforeTs` để load trang cũ hơn."
@@ -521,8 +1889,23 @@
           "name": "Realtime events (SSE)",
           "request": {
             "method": "GET",
-            "header": [{ "key": "Accept", "value": "text/event-stream" }],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/events", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "events"] },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "text/event-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/events",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "events"
+              ]
+            },
             "description": "Kênh Server-Sent Events của session. Các event:\n- `message`: tin mới, `data` là Message chuẩn hoá camelCase (cùng shape /messages, kèm name/avatar).\n- `directory`: server resolve xong tên/avatar, `data` = { profiles:{uid:{name,avatar}}, groups:{gid:{name,avatar}} } → client patch tại chỗ.\n- `undo`: một tin bị thu hồi, `data` = { convId, cliMsgId, msgId } → client đổi hiển thị thành 'đã thu hồi'.\n\nClient bị chậm sẽ rớt bớt event (reconcile bằng các endpoint đọc). Keep-alive mỗi 15s."
           }
         },
@@ -531,7 +1914,17 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/contacts", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "contacts"] },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/contacts",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "contacts"
+              ]
+            },
             "description": "Danh bạ bạn bè đã LƯU (bảng `contacts`) của tài khoản — dùng để bắt đầu nhắn tin tới người trong danh bạ. Trả { contacts: [{userId, displayName, avatar, phone}], count }, sắp theo tên.\n\nĐược nạp sẵn sau đăng nhập (tự gọi get_all_friends) và làm mới mỗi lần gọi `GET /friends`. Khác với `GET /friends` (gọi API Zalo trực tiếp, không cache), endpoint này đọc từ SQLite nên nhanh và dùng được cả khi offline."
           }
         },
@@ -539,9 +1932,27 @@
           "name": "Mark conversation read",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"threadId\": \"{{userId}}\"\n}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/read", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "read"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/read",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "read"
+              ]
+            },
             "description": "Đặt mốc đã đọc cho một hội thoại (bảng `reads`). `ts` tuỳ chọn (bỏ/0 → dùng ts tin mới nhất). Dùng để /conversations tính `unread`."
           }
         },
@@ -549,9 +1960,27 @@
           "name": "Mark all read (baseline)",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{}" },
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/read-all", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "read-all"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/read-all",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "read-all"
+              ]
+            },
             "description": "Baseline: đánh dấu TẤT CẢ hội thoại đã đọc tới tin mới nhất. Client gọi 1 lần ở lần đăng nhập đầu để tránh unread tràn lan."
           }
         },
@@ -560,7 +1989,18 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/mutual-groups/{{userId}}", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "mutual-groups", "{{userId}}"] },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/mutual-groups/{{userId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "mutual-groups",
+                "{{userId}}"
+              ]
+            },
             "description": "Nhóm CHUNG: các nhóm (của tôi) mà `userId` cũng là thành viên. Trả { groups: [{groupId, name, avatar}], count }.\n\nDữ liệu từ bảng `group_members` (nạp khi populate directory sau đăng nhập, lấy thành viên từ `memVerList` của group info)."
           }
         },
@@ -569,11 +2009,831 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/session/{{sessionId}}/group/{{groupId}}/members", "host": ["{{base_url}}"], "path": ["session", "{{sessionId}}", "group", "{{groupId}}", "members"] },
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/group/{{groupId}}/members",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "group",
+                "{{groupId}}",
+                "members"
+              ]
+            },
             "description": "Danh sách thành viên nhóm đã lưu (bảng `group_members`) kèm tên/avatar resolve từ `profiles`. Trả { members: [{userId, displayName, avatar}], count }. Tự resolve nền tên thành viên còn thiếu (phát SSE `directory` khi xong)."
+          }
+        },
+        {
+          "name": "Search messages",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/search-messages?q=xin chao&limit=50",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "search-messages"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "xin chao",
+                  "description": "Từ khoá. BẮT BUỘC."
+                },
+                {
+                  "key": "threadId",
+                  "value": "{{userId}}",
+                  "description": "Giới hạn trong một hội thoại.",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "50",
+                  "description": "1..200, mặc định 50."
+                }
+              ]
+            },
+            "description": "Tìm tin nhắn theo nội dung (không dấu), toàn bộ hội thoại hoặc chỉ `threadId`. Trả { messages, count }."
+          }
+        },
+        {
+          "name": "Mute conversation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/mute",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "mute"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"mute\": true,\n  \"duration\": -1\n}"
+            },
+            "description": "Tắt/bật thông báo hội thoại. `mute` mặc định true; `duration` giây (-1 = tới khi bật lại)."
+          }
+        },
+        {
+          "name": "Pin conversation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/pin-conversation",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "pin-conversation"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"pin\": true\n}"
+            },
+            "description": "Ghim / bỏ ghim hội thoại (đồng bộ server Zalo). `pin` mặc định true."
+          }
+        },
+        {
+          "name": "Pinned conversations",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/pinned-conversations",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "pinned-conversations"
+              ]
+            },
+            "description": "Danh sách hội thoại đã ghim trên server (id có tiền tố g/u)."
+          }
+        },
+        {
+          "name": "Add unread mark",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/unread-mark",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "unread-mark"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\"\n}"
+            },
+            "description": "Đánh dấu hội thoại CHƯA ĐỌC."
+          }
+        },
+        {
+          "name": "Remove unread mark",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/unread-mark",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "unread-mark"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\"\n}"
+            },
+            "description": "Bỏ đánh dấu chưa đọc."
+          }
+        },
+        {
+          "name": "Mentions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/mentions?limit=30",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "mentions"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "30",
+                  "description": "1..200, mặc định 30."
+                },
+                {
+                  "key": "beforeTs",
+                  "value": "",
+                  "description": "Phân trang lùi theo ts.",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Tin trong nhóm nhắc tới mình (@tên / @All). Trả { count, messages }."
           }
         }
       ]
+    },
+    {
+      "name": "Reminders",
+      "item": [
+        {
+          "name": "List reminders (thread)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reminders?threadId={{groupId}}&type=group",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reminders"
+              ],
+              "query": [
+                {
+                  "key": "threadId",
+                  "value": "{{groupId}}",
+                  "description": "BẮT BUỘC."
+                },
+                {
+                  "key": "type",
+                  "value": "group",
+                  "description": "user | group"
+                }
+              ]
+            },
+            "description": "Danh sách nhắc hẹn của MỘT hội thoại (đã chuẩn hoá)."
+          }
+        },
+        {
+          "name": "Reminders inbox",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reminders/inbox",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reminders",
+                "inbox"
+              ]
+            },
+            "description": "Gom nhắc hẹn của mọi hội thoại (tối đa 150 hội thoại gần nhất), sắp theo startTime."
+          }
+        },
+        {
+          "name": "Create reminder",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reminder",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reminder"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{groupId}}\",\n  \"type\": \"group\",\n  \"title\": \"Họp team\",\n  \"emoji\": \"⏰\",\n  \"startTime\": 0,\n  \"repeat\": 0\n}"
+            },
+            "description": "Tạo nhắc hẹn. Bắt buộc `threadId`, `title`. `startTime` epoch ms."
+          }
+        },
+        {
+          "name": "Edit reminder",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reminder",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reminder"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{groupId}}\",\n  \"type\": \"group\",\n  \"topicId\": \"{{reminderId}}\",\n  \"title\": \"Họp team (sửa)\",\n  \"emoji\": \"⏰\",\n  \"startTime\": 0,\n  \"repeat\": 0\n}"
+            },
+            "description": "Sửa nhắc hẹn. Bắt buộc `threadId`, `topicId`, `title`."
+          }
+        },
+        {
+          "name": "Remove reminder",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/reminder",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "reminder"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{groupId}}\",\n  \"type\": \"group\",\n  \"reminderId\": \"{{reminderId}}\"\n}"
+            },
+            "description": "Xoá nhắc hẹn."
+          }
+        }
+      ],
+      "description": "Nhắc hẹn của hội thoại (đồng bộ với Zalo)."
+    },
+    {
+      "name": "Scheduled messages",
+      "item": [
+        {
+          "name": "List scheduled",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/scheduled",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "scheduled"
+              ]
+            },
+            "description": "Tin hẹn giờ chưa gửi / gửi lỗi. Trả { scheduled: [...] }."
+          }
+        },
+        {
+          "name": "Add scheduled",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/scheduled",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "scheduled"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"threadId\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"message\": \"Tin hẹn giờ\",\n  \"sendAt\": 1800000000000\n}"
+            },
+            "description": "Body giống POST /send (`message`, `attachments`, `mentions`, `quote`) + `sendAt` (epoch ms, phải ở tương lai). Cần `message` hoặc `attachments`."
+          }
+        },
+        {
+          "name": "Reschedule / send now",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/scheduled/{{scheduledId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "scheduled",
+                "{{scheduledId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sendAt\": 1800000000000\n}"
+            },
+            "description": "Đổi giờ gửi. Bỏ `sendAt` → gửi ngay / thử lại."
+          }
+        },
+        {
+          "name": "Delete scheduled",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/scheduled/{{scheduledId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "scheduled",
+                "{{scheduledId}}"
+              ]
+            }
+          }
+        }
+      ],
+      "description": "Tin nhắn hẹn giờ — `services::scheduler` tự gửi (qua POST /send) khi đến hạn."
+    },
+    {
+      "name": "Bank accounts (Ví QR)",
+      "item": [
+        {
+          "name": "List bank accounts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/bank-accounts?",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "bank-accounts"
+              ],
+              "query": [
+                {
+                  "key": "convId",
+                  "value": "",
+                  "description": "Lọc theo hội thoại.",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Trả { accounts: [...] }."
+          }
+        },
+        {
+          "name": "Save bank account",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/bank-accounts",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "bank-accounts"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"convId\": \"\",\n  \"threadType\": 0,\n  \"bin\": \"970436\",\n  \"bankName\": \"Vietcombank\",\n  \"account\": \"0123456789\",\n  \"holder\": \"NGUYEN VAN A\",\n  \"amount\": 0,\n  \"purpose\": \"\",\n  \"vietqr\": \"\",\n  \"qrImage\": \"\",\n  \"logo\": \"\",\n  \"label\": \"\",\n  \"msgId\": \"\",\n  \"cliMsgId\": \"\"\n}"
+            },
+            "description": "Lưu tài khoản ngân hàng. Bắt buộc `account`. Trả { success, id }."
+          }
+        },
+        {
+          "name": "Delete bank account",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/{{sessionId}}/bank-accounts/{{bankAccountId}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "{{sessionId}}",
+                "bank-accounts",
+                "{{bankAccountId}}"
+              ]
+            }
+          }
+        }
+      ],
+      "description": "Tài khoản ngân hàng đã lưu của tài khoản."
+    },
+    {
+      "name": "Media library",
+      "item": [
+        {
+          "name": "Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/media-library",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "media-library"
+              ]
+            },
+            "description": "Cấu hình, số file, dung lượng, đang chờ, tác vụ đang chạy."
+          }
+        },
+        {
+          "name": "Update config",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/media-library",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "media-library"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"enabled\": true,\n  \"dir\": \"/path/to/media\",\n  \"includeFiles\": true,\n  \"maxFileMb\": 100\n}"
+            },
+            "description": "Các trường đều tuỳ chọn. Đổi `dir` → chuyển file sang thư mục mới. Trả status mới."
+          }
+        },
+        {
+          "name": "Export backup (.7z)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/media-library/export",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "media-library",
+                "export"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"path\": \"/tmp/zacord-backup.7z\",\n  \"password\": \"\"\n}"
+            },
+            "description": "Sao lưu TOÀN BỘ (database + ảnh / video / file) thành .7z. Có `password` → kèm lịch sử clipboard mã hoá."
+          }
+        },
+        {
+          "name": "Import backup (.7z)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/media-library/import",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "media-library",
+                "import"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"path\": \"/tmp/zacord-backup.7z\",\n  \"password\": \"\"\n}"
+            },
+            "description": "Khôi phục .7z: gộp database (không trùng) + giải nén media. `password` mở clipboard đi kèm (sai → dừng)."
+          }
+        },
+        {
+          "name": "Retry failed downloads",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/media-library/retry",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "media-library",
+                "retry"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "description": "Thử tải lại các file lỗi / bị bỏ qua."
+          }
+        }
+      ],
+      "description": "Thư viện ảnh / video / file trên máy — dùng chung mọi phiên (không cần sessionId)."
+    },
+    {
+      "name": "Clipboard",
+      "item": [
+        {
+          "name": "List clipboard",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/clipboard",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "clipboard"
+              ]
+            },
+            "description": "Trả { items: [{text, ts, pinned, external}] } mới nhất trước."
+          }
+        },
+        {
+          "name": "Add clipboard item",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clipboard/add",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "clipboard",
+                "add"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Nội dung\",\n  \"external\": false,\n  \"pinned\": false\n}"
+            },
+            "description": "Thêm 1 mục `{text, external?, ts?, pinned?}` hoặc hàng loạt `{items: [...]}`. Trả { success, added }."
+          }
+        },
+        {
+          "name": "Pin clipboard item",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clipboard/pin",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "clipboard",
+                "pin"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Nội dung\",\n  \"pinned\": true\n}"
+            }
+          }
+        },
+        {
+          "name": "Remove clipboard item",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clipboard/remove",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "clipboard",
+                "remove"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Nội dung\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Clear clipboard",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clipboard/clear",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "clipboard",
+                "clear"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"keepPinned\": true\n}"
+            },
+            "description": "Xoá lịch sử; `keepPinned` mặc định true."
+          }
+        },
+        {
+          "name": "Purge clipboard",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clipboard/purge",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "clipboard",
+                "purge"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"retentionHours\": 72,\n  \"maxItems\": 500\n}"
+            },
+            "description": "Dọn theo thời gian lưu và số mục tối đa."
+          }
+        }
+      ],
+      "description": "Lịch sử Clipboard Manager (dùng chung mọi phiên, mã hoá trong SQLite)."
     }
   ]
 }
