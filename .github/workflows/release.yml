@@ -165,34 +165,35 @@ jobs:
           path: dist/*.deb
           if-no-files-found: error
 
-  macos:
-    name: macOS (.dmg)
-    needs: version
-    if: needs.version.outputs.build == 'true'
-    # Máy Intel: runner macOS arm64 hay thiếu máy ("not acquired … capacity constraints"). Build
-    # universal (arm64 + x86_64) chéo được trên Intel, và binary universal chạy kiểm tra được ngay.
-    runs-on: macos-15-intel
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.version.outputs.ref }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            zacord-gpui -> target
-            crates/locord-server -> target
-      - name: Build .dmg (universal)
-        run: ./zacord-gpui/packaging/build-dmg.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: zacord-macos
-          path: dist/*.dmg
-          if-no-files-found: error
+  # TẠM TẮT build macOS (.dmg) — bỏ comment khối dưới + thêm lại "macos" vào needs của job release để bật lại.
+  # macos:
+  #   name: macOS (.dmg)
+  #   needs: version
+  #   if: needs.version.outputs.build == 'true'
+  #   # Máy Intel: runner macOS arm64 hay thiếu máy ("not acquired … capacity constraints"). Build
+  #   # universal (arm64 + x86_64) chéo được trên Intel, và binary universal chạy kiểm tra được ngay.
+  #   runs-on: macos-15-intel
+  #   timeout-minutes: 90
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #       with:
+  #         ref: ${{ needs.version.outputs.ref }}
+  #     - uses: dtolnay/rust-toolchain@stable
+  #       with:
+  #         targets: aarch64-apple-darwin,x86_64-apple-darwin
+  #     - uses: Swatinem/rust-cache@v2
+  #       with:
+  #         workspaces: |
+  #           . -> target
+  #           zacord-gpui -> target
+  #           crates/locord-server -> target
+  #     - name: Build .dmg (universal)
+  #       run: ./zacord-gpui/packaging/build-dmg.sh
+  #     - uses: actions/upload-artifact@v4
+  #       with:
+  #         name: zacord-macos
+  #         path: dist/*.dmg
+  #         if-no-files-found: error
 
   windows:
     name: Windows (setup + zip)
@@ -230,7 +231,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [version, linux, macos, windows]
+    needs: [version, linux, windows] # tạm bỏ macos
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -248,4 +249,4 @@ jobs:
             --repo "${{ github.repository }}" \
             --title "Zacord v$VERSION" \
             --generate-notes \
-            --notes "Cài đặt: Linux \`sudo apt install ./zacord-gpui_${VERSION}_amd64.deb\` · macOS mở .dmg (universal: Apple Silicon M1/M2/M3… và Intel), kéo Zacord vào Applications (lần đầu: chuột phải → Open) · Windows chạy *-setup.exe (SmartScreen: More info → Run anyway)."
+            --notes "Cài đặt: Linux \`sudo apt install ./zacord-gpui_${VERSION}_amd64.deb\` · Windows chạy *-setup.exe (SmartScreen: More info → Run anyway)."
