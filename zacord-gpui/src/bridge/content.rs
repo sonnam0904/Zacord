@@ -37,7 +37,7 @@ pub enum Kind {
     Empty,
     Text,
     System,     // tin hệ thống (đăng nhập, đã xóa, chốt bình chọn…)
-    ListAction, // thông báo OA nhiều phần (ảnh + tiêu đề + mô tả + hành động), dữ liệu ở attach_data
+    ListAction, // thông báo OA nhiều phần (ảnh + tiêu đề + mô tả + hành động), dữ liệu ở attach_data hoặc content
     Link,
     Photo,
     Gif,
@@ -183,6 +183,50 @@ fn is_null(v: Option<&Value>) -> bool {
     matches!(v, None | Some(Value::Null))
 }
 
+/// Tin zinstant (chat.webcontent). Payload là `content` (realtime) hoặc attach_data.attachs[0] (đồng bộ từ
+/// backup); title/description của nó thường RỖNG, nội dung nằm trong `params`:
+///   - item.bundle_data (chuỗi JSON) .post {title, description, thumbnail, url} + .items[] → bài viết OA;
+///   - customMsg.msg {vi, en} → bản chữ của tin.
+/// None = để parse_content xử lý tiếp (thẻ ngân hàng, tin đã có chữ sẵn, không có gì để hiện).
+fn parse_webcontent(m: &Message) -> Option<ParsedContent> {
+    let obj = if m.content.is_object() { &m.content } else { jarr(&m.attach_data, "attachs").first()? };
+    if jstr(obj, "action") == "zinstant.bankcard" {
+        return None;
+    }
+    let params = parse_params(obj);
+    let bundle = ["item", "pcItem"]
+        .iter()
+        .filter_map(|k| params.get(k)?.get("bundle_data").map(as_obj))
+        .find(|b| b.get("post").is_some_and(Value::is_object));
+    if let Some(bundle) = bundle {
+        let item = |o: &Value, ty: &str| ListActionItem {
+            title: jstr(o, "title"),
+            description: jstr(o, "description"),
+            thumb: jstr(o, "thumbnail"),
+            r#type: ty.into(),
+            action: jstr(o, "action_type"),
+            url: jstr(o, "url"),
+        };
+        let head = item(&bundle["post"], "l.a.header.only");
+        if !head.title.is_empty() || !head.description.is_empty() {
+            let text = if head.title.is_empty() { head.description.clone() } else { head.title.clone() };
+            let mut list_items = vec![head];
+            list_items.extend(jarr(&bundle, "items").iter().map(|o| item(o, "l.a.child.full")));
+            return Some(ParsedContent { kind: Kind::ListAction, text, list_items, ..Default::default() });
+        }
+    }
+    // Đã có chữ (tin backup: content là chuỗi; hoặc object có title/description) → giữ cách hiện cũ.
+    if m.content.as_str().is_some_and(|s| !s.is_empty())
+        || !jstr(obj, "title").is_empty()
+        || !jstr(obj, "description").is_empty()
+    {
+        return None;
+    }
+    let msg = params.get("customMsg").map(as_obj)?.get("msg").map(as_obj)?;
+    let text = ["vi", "en"].iter().map(|k| jstr(&msg, k)).find(|t| !t.trim().is_empty())?;
+    Some(ParsedContent { kind: Kind::Text, text, ..Default::default() })
+}
+
 pub fn parse_content(m: &Message) -> ParsedContent {
     // Tin Lotus Chat: định dạng phẳng riêng (xem bridge::lotus_content).
     if m.lotus {
@@ -206,14 +250,18 @@ pub fn parse_content(m: &Message) -> ParsedContent {
         }
     }
 
-    // 0) Thông báo OA kiểu "list.action" (vd "Đăng nhập Zalo trên máy tính thành công"): content chỉ là
-    // tiêu đề ngắn, phần giàu (ảnh banner + mô tả nhiều dòng + hàng hành động) nằm ở attach_data.attachs[].
-    // Có attachs → dựng Kind::ListAction để render card đầy đủ; không có thì rơi xuống System (text thuần).
+    // 0) Thông báo OA kiểu "list.action" (vd "Đăng nhập Zalo trên máy tính thành công"). Mảng item (ảnh
+    // banner + mô tả nhiều dòng + hàng hành động) nằm ở attach_data.attachs[] với tin đồng bộ từ backup
+    // (content chỉ là tiêu đề ngắn), còn tin REALTIME thì chính `content` là mảng đó.
+    // Có item → dựng Kind::ListAction để render card đầy đủ; không có thì rơi xuống System (text thuần).
     if ty == "chat.list.action" || ty.ends_with(".list.action") {
-        let attachs = jarr(&m.attach_data, "attachs");
-        if !attachs.is_empty() {
+        let mut items = jarr(&m.attach_data, "attachs");
+        if items.is_empty() {
+            items = m.content.as_array().map(Vec::as_slice).unwrap_or(&[]);
+        }
+        if !items.is_empty() {
             out.kind = Kind::ListAction;
-            for o in attachs {
+            for o in items {
                 out.list_items.push(ListActionItem {
                     title: jstr(o, "title"),
                     description: jstr(o, "description"),
@@ -229,6 +277,13 @@ pub fn parse_content(m: &Message) -> ParsedContent {
                 _ => m.content.as_str().unwrap_or_default().to_string(),
             };
             return out;
+        }
+    }
+
+    // 0b) Tin zinstant của OA (chat.webcontent): bài viết broadcast → card; tin khác → chữ thay thế.
+    if ty.starts_with("chat.webcontent") {
+        if let Some(parsed) = parse_webcontent(m) {
+            return parsed;
         }
     }
 
@@ -495,6 +550,47 @@ mod tests {
         assert_eq!(c.kind, Kind::Call);
         assert!(c.call_video && c.call_outgoing && !c.call_missed);
         assert_eq!(c.call_duration, 65);
+    }
+
+    #[test]
+    fn oa_list_action_realtime_and_synced() {
+        let items = json!([
+            {"title":"Tiêu đề","description":"d","thumb":"t","href":"https://a","type":"l.a.header.only"},
+            {"title":"Nâng cấp","href":"https://b","type":"l.a.child.full"},
+        ]);
+        let live = parse_content(&msg("chat.list.action", items.clone()));
+        let mut m = msg("chat.list.action", json!("Tiêu đề"));
+        m.attach_data = json!({ "attachs": items });
+        for p in [live, parse_content(&m)] {
+            assert_eq!((p.kind, p.list_items.len(), p.summary().as_str()), (Kind::ListAction, 2, "Tiêu đề"));
+            assert_eq!(p.list_items[1].url, "https://b");
+        }
+    }
+
+    #[test]
+    fn oa_webcontent_post_and_text() {
+        let bundle = json!({"post":{"title":"Bài","description":"d","thumbnail":"t","url":"https://p"},
+                            "items":[{"title":"Con","thumbnail":"t2","url":"https://c"}]});
+        let params = json!({"item":{"bundle_data": bundle.to_string()},"customMsg":{"msg":{"vi":"Bài"}}});
+        let obj = json!({"action":"","title":"","description":"","params": params.to_string()});
+        let live = parse_content(&msg("chat.webcontent", obj.clone()));
+        let mut m = msg("chat.webcontent", json!("Bài"));
+        m.attach_data = json!({ "attachs": [obj] });
+        for p in [live, parse_content(&m)] {
+            assert_eq!((p.kind, p.list_items.len(), p.summary().as_str()), (Kind::ListAction, 2, "Bài"));
+            assert_eq!((p.list_items[0].thumb.as_str(), p.list_items[1].url.as_str()), ("t", "https://c"));
+        }
+
+        // Không phải bài viết → chữ thay thế trong customMsg.
+        let params = json!({"item":{},"customMsg":{"msg":{"en":"Hi","vi":"Chào bạn"}}});
+        let t = parse_content(&msg("chat.webcontent", json!({"title":"","params": params.to_string()})));
+        assert_eq!((t.kind, t.text.as_str()), (Kind::Text, "Chào bạn"));
+
+        // Thẻ ngân hàng và tin có title sẵn giữ nguyên cách xử lý cũ.
+        let b = json!({"action":"zinstant.bankcard","params": params.to_string()});
+        assert_eq!(parse_content(&msg("chat.webcontent", b)).kind, Kind::BankCard);
+        let s = json!({"title":"Có title","params": params.to_string()});
+        assert_eq!(parse_content(&msg("chat.webcontent", s)).kind, Kind::System);
     }
 
     #[test]

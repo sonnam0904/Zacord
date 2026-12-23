@@ -2,13 +2,15 @@
 //
 // Ô tìm kiếm trên thanh tiêu đề (kiểu Discord):
 //   - Mặc định tìm TOÀN BỘ: hội thoại theo tên/biệt danh + tin nhắn theo nội dung (server, không dấu).
+//   - Tab "Danh bạ": tìm bạn bè theo tên / SĐT, kể cả người chưa có hội thoại → Enter mở chat mới. Tab "Tất cả"
+//     cũng gợi ý vài người trong danh bạ chưa có hội thoại.
 //   - Ctrl+F khi đang mở một hội thoại → chỉ tìm trong hội thoại đó (chip "Trong: <tên> ✕").
 //   - Gõ/dán SĐT hoặc link tài khoản (https://zalo.me/<số|username>, kể cả OA) → mục "Tài khoản Zalo":
 //     Enter mở chat với tài khoản đó (giống tìm qua SĐT ở "Thêm bạn").
 //   - Danh sách kết quả thả xuống: ↑/↓ chọn, Enter mở, Esc đóng; bấm tin nhắn → nhảy tới đúng tin.
 
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
 use gpui::{
@@ -17,7 +19,7 @@ use gpui::{
 };
 use serde_json::Value;
 
-use crate::bridge::{AccountKind, FriendSource, ThreadType, ZcaClient, jstr};
+use crate::bridge::{AccountKind, Contact, FriendSource, ThreadType, ZcaClient, jstr};
 use crate::theme;
 use crate::ui::conversation_list::ConversationList;
 use crate::ui::text_input::{InputEvent, NavKey, TextInput};
@@ -28,14 +30,21 @@ pub const SEARCH_W: f32 = 560.0;
 const COMPACT_BELOW: f32 = SEARCH_W + 460.0;
 const MAX_CONVS: usize = 6;
 const MAX_MESSAGES: usize = 40;
+/// Số người trong danh bạ gợi ý ở tab "Tất cả" / từng kênh, và số dòng tối đa vẽ ở tab "Danh bạ".
+const MAX_CONTACTS_MIXED: usize = 5;
+const MAX_CONTACTS: usize = 100;
+/// Danh bạ đã tải quá mức này → tải lại ở lần tìm kế tiếp (có thể vừa kết bạn thêm).
+const CONTACTS_TTL: Duration = Duration::from_secs(300);
+/// Tải danh bạ lỗi → chờ chừng này rồi mới thử lại.
+const CONTACTS_RETRY: Duration = Duration::from_secs(10);
 
 pub enum GlobalSearchEvent {
     /// Mở hội thoại `id` của kênh `kind` (MainWindow chuyển sang tài khoản đó trước).
     OpenConv { kind: AccountKind, id: String },
     /// Nhảy tới một tin: {convId, type, name, msgId, cliMsgId}.
     Jump(Value),
-    /// Mở chat 1-1 với tài khoản tìm qua SĐT / link zalo.me.
-    OpenUser { uid: String, name: String, avatar: String, is_oa: bool },
+    /// Mở chat 1-1 với tài khoản tìm qua SĐT / link zalo.me, hoặc người trong danh bạ của kênh `kind`.
+    OpenUser { kind: AccountKind, uid: String, name: String, avatar: String, is_oa: bool },
     /// Mở hồ sơ tài khoản đó (kết bạn / nhắn tin).
     ShowProfile { uid: String, name: String, avatar: String, source: FriendSource },
 }
@@ -96,9 +105,64 @@ struct MsgHit {
     ts: i64,
 }
 
+/// Tab lọc kết quả.
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    All,
+    Kind(AccountKind),
+    Contacts,
+}
+
+/// Danh bạ của một kênh (tải một lần, dùng lại cho các lần gõ sau).
+struct ContactBook {
+    kind: AccountKind,
+    list: Vec<Contact>,
+    at: Instant,
+    loading: bool,
+    error: Option<String>,
+}
+
+/// Một người trong danh bạ khớp chuỗi tìm.
+struct ContactHit {
+    kind: AccountKind,
+    contact: Contact,
+    /// Đã có hội thoại trong danh sách → tab "Tất cả" không lặp lại (đã nằm ở mục Hội thoại).
+    has_conv: bool,
+}
+
+/// Mức khớp của một liên hệ (nhỏ = tốt hơn): 0 đầu tên, 1 đầu một từ trong tên, 2 giữa từ, 3 theo SĐT.
+/// `q` đã gấp không dấu.
+fn contact_rank(c: &Contact, q: &str) -> Option<u8> {
+    if q.is_empty() {
+        return None;
+    }
+    let name = ui::fold_vn(&c.display_name);
+    if name.starts_with(q) {
+        return Some(0);
+    }
+    if name.split(|ch: char| !ch.is_alphanumeric()).any(|w| w.starts_with(q)) || name.contains(&format!(" {q}")) {
+        return Some(1);
+    }
+    if name.contains(q) {
+        return Some(2);
+    }
+    // SĐT: "0989…", "+84 989…", "84989…" là một số; cần ít nhất 3 chữ số để khỏi khớp tràn lan.
+    if !q.chars().all(|ch| ch.is_ascii_digit() || matches!(ch, ' ' | '.' | '-' | '+' | '(' | ')')) {
+        return None;
+    }
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    let (want, phone) = (digits(q), digits(&c.phone));
+    if want.len() < 3 || phone.is_empty() {
+        return None;
+    }
+    let local = |s: &str| format!("0{}", s.strip_prefix("84").or(s.strip_prefix('0')).unwrap_or(s));
+    (local(&phone).contains(&want) || format!("84{}", &local(&phone)[1..]).contains(&want)).then_some(3)
+}
+
 enum Item {
     User,
     Conv(usize),
+    Contact(usize),
     Msg(usize),
 }
 
@@ -109,8 +173,10 @@ pub struct GlobalSearch {
     scope: Option<Scope>,
     /// Các kênh chat khác đang đăng nhập (MainWindow cập nhật) — tìm toàn bộ gộp cả các kênh này.
     others: Vec<AccountRef>,
-    /// Tab lọc kết quả theo kênh (None = Tất cả) — chỉ hiện khi có từ 2 kênh trở lên.
-    tab: Option<AccountKind>,
+    /// Tab lọc kết quả. Các tab theo kênh chỉ hiện khi có từ 2 kênh trở lên.
+    tab: Tab,
+    books: Vec<ContactBook>,
+    contacts: Vec<ContactHit>,
     open: bool,
     convs: Vec<(AccountKind, String, ThreadType, String, String)>,
     msgs: Vec<MsgHit>,
@@ -186,7 +252,7 @@ fn date_label(ts: i64) -> String {
 impl GlobalSearch {
     pub fn new(client: ZcaClient, conv_list: Entity<ConversationList>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("Tìm hội thoại hoặc tin nhắn", cx).with_text_size(14.0);
+            let mut input = TextInput::new("Tìm hội thoại, danh bạ hoặc tin nhắn", cx).with_text_size(14.0);
             input.set_intercept_nav(true);
             input
         });
@@ -206,7 +272,9 @@ impl GlobalSearch {
             input,
             scope: None,
             others: Vec::new(),
-            tab: None,
+            tab: Tab::All,
+            books: Vec::new(),
+            contacts: Vec::new(),
             open: false,
             convs: Vec::new(),
             msgs: Vec::new(),
@@ -237,8 +305,8 @@ impl GlobalSearch {
     pub fn set_others(&mut self, others: Vec<AccountRef>) {
         let own = self.client.kind();
         self.others = others.into_iter().filter(|a| a.kind != own).collect();
-        if self.others.is_empty() {
-            self.tab = None;
+        if self.others.is_empty() && matches!(self.tab, Tab::Kind(_)) {
+            self.tab = Tab::All;
         }
     }
 
@@ -247,7 +315,86 @@ impl GlobalSearch {
     }
 
     fn tab_allows(&self, kind: AccountKind) -> bool {
-        self.tab.is_none_or(|t| t == kind)
+        match self.tab {
+            Tab::All => true,
+            Tab::Kind(k) => k == kind,
+            Tab::Contacts => false,
+        }
+    }
+
+    /// Các liên hệ hiện ở tab đang chọn (chỉ số trong `contacts`).
+    fn shown_contacts(&self) -> Vec<usize> {
+        let all = 0..self.contacts.len();
+        match self.tab {
+            Tab::Contacts => all.take(MAX_CONTACTS).collect(),
+            _ => all
+                .filter(|&i| !self.contacts[i].has_conv && self.tab_allows(self.contacts[i].kind))
+                .take(MAX_CONTACTS_MIXED)
+                .collect(),
+        }
+    }
+
+    /// (kênh, client, danh sách hội thoại) của mọi kênh đang đăng nhập, kênh của ô này đứng đầu.
+    fn channels(&self) -> Vec<(AccountKind, ZcaClient, Entity<ConversationList>)> {
+        std::iter::once((self.client.kind(), self.client.clone(), self.conv_list.clone()))
+            .chain(self.others.iter().map(|a| (a.kind, a.client.clone(), a.conv_list.clone())))
+            .collect()
+    }
+
+    /// Tải danh bạ các kênh nếu chưa có / đã cũ (chạy nền; xong thì lọc lại theo chuỗi đang gõ).
+    fn load_contacts(&mut self, cx: &mut Context<Self>) {
+        for (kind, client, _) in self.channels() {
+            let book = match self.books.iter_mut().position(|b| b.kind == kind) {
+                Some(i) => {
+                    let b = &mut self.books[i];
+                    let ttl = if b.error.is_some() { CONTACTS_RETRY } else { CONTACTS_TTL };
+                    if b.loading || b.at.elapsed() < ttl {
+                        continue;
+                    }
+                    b
+                }
+                None => {
+                    self.books.push(ContactBook { kind, list: Vec::new(), at: Instant::now(), loading: false, error: None });
+                    self.books.last_mut().unwrap()
+                }
+            };
+            book.loading = true;
+            ui::api(cx, move || client.contacts(), move |this, result, cx| {
+                let Some(b) = this.books.iter_mut().find(|b| b.kind == kind) else { return };
+                b.loading = false;
+                b.at = Instant::now();
+                match result {
+                    Ok(list) => {
+                        b.list = list;
+                        b.error = None;
+                    }
+                    Err(e) => b.error = Some(e.to_string()),
+                }
+                this.filter_contacts(cx);
+                cx.notify();
+            });
+        }
+    }
+
+    fn filter_contacts(&mut self, cx: &mut Context<Self>) {
+        self.contacts.clear();
+        let q = ui::fold_vn(self.input.read(cx).text().trim());
+        if q.is_empty() || self.scope.is_some() {
+            return;
+        }
+        let mut hits: Vec<(u8, String, ContactHit)> = Vec::new();
+        for (kind, _, list) in self.channels() {
+            let Some(book) = self.books.iter().find(|b| b.kind == kind) else { continue };
+            let list = list.read(cx);
+            for c in book.list.iter().filter(|c| !c.user_id.is_empty()) {
+                if let Some(rank) = contact_rank(c, &q) {
+                    let has_conv = list.conv_info(&c.user_id).is_some();
+                    hits.push((rank, ui::fold_vn(&c.display_name), ContactHit { kind, contact: c.clone(), has_conv }));
+                }
+            }
+        }
+        hits.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        self.contacts = hits.into_iter().map(|h| h.2).collect();
     }
 
     fn conv_list_for(&self, kind: AccountKind) -> Entity<ConversationList> {
@@ -264,7 +411,7 @@ impl GlobalSearch {
     fn update_placeholder(&mut self, cx: &mut Context<Self>) {
         let placeholder = match &self.scope {
             Some(s) => format!("Tìm trong {}", s.title),
-            None => "Tìm hội thoại hoặc tin nhắn".to_string(),
+            None => "Tìm hội thoại, danh bạ hoặc tin nhắn".to_string(),
         };
         self.input.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
     }
@@ -286,6 +433,7 @@ impl GlobalSearch {
             items.push(Item::User);
         }
         items.extend((0..self.convs.len()).filter(|&i| self.tab_allows(self.convs[i].0)).map(Item::Conv));
+        items.extend(self.shown_contacts().into_iter().map(Item::Contact));
         items.extend((0..self.msgs.len()).filter(|&i| self.tab_allows(self.msgs[i].kind)).map(Item::Msg));
         items
     }
@@ -307,6 +455,7 @@ impl GlobalSearch {
             Item::User => {
                 let UserLookup::Found(u) = &self.user else { return };
                 cx.emit(GlobalSearchEvent::OpenUser {
+                    kind: AccountKind::Zalo,
                     uid: u.uid.clone(),
                     name: u.name.clone(),
                     avatar: u.avatar.clone(),
@@ -316,6 +465,16 @@ impl GlobalSearch {
             Item::Conv(i) => {
                 let Some((kind, id, ..)) = self.convs.get(*i) else { return };
                 cx.emit(GlobalSearchEvent::OpenConv { kind: *kind, id: id.clone() });
+            }
+            Item::Contact(i) => {
+                let Some(h) = self.contacts.get(*i) else { return };
+                cx.emit(GlobalSearchEvent::OpenUser {
+                    kind: h.kind,
+                    uid: h.contact.user_id.clone(),
+                    name: h.contact.display_name.clone(),
+                    avatar: h.contact.avatar.clone(),
+                    is_oa: false,
+                });
             }
             Item::Msg(i) => {
                 let Some(hit) = self.msgs.get(*i) else { return };
@@ -345,6 +504,7 @@ impl GlobalSearch {
         self.open = true;
         if query.is_empty() {
             self.convs.clear();
+            self.contacts.clear();
             self.msgs.clear();
             self.user = UserLookup::Off;
             self.loading = false;
@@ -354,16 +514,14 @@ impl GlobalSearch {
         // Tên hội thoại: lọc tại chỗ (tức thì). Chỉ khi tìm toàn bộ.
         self.convs = Vec::new();
         if self.scope.is_none() {
-            let own = self.client.kind();
-            let lists: Vec<(AccountKind, Entity<ConversationList>)> = std::iter::once((own, self.conv_list.clone()))
-                .chain(self.others.iter().map(|a| (a.kind, a.conv_list.clone())))
-                .collect();
-            for (kind, list) in lists {
+            self.load_contacts(cx);
+            for (kind, _, list) in self.channels() {
                 self.convs.extend(
                     list.read(cx).search_names(&query, MAX_CONVS).into_iter().map(|(id, ty, t, a)| (kind, id, ty, t, a)),
                 );
             }
         }
+        self.filter_contacts(cx);
         // Tra cứu SĐT / link zalo.me: chỉ Zalo.
         let zalo_client = if self.client.kind() == AccountKind::Zalo {
             Some(self.client.clone())
@@ -497,7 +655,7 @@ impl GlobalSearch {
         if query.is_empty() {
             let hint = match &self.scope {
                 Some(s) => format!("Gõ để tìm tin nhắn trong {}.", s.title),
-                None => "Gõ để tìm hội thoại theo tên và tin nhắn theo nội dung, hoặc dán SĐT / link zalo.me để nhắn tin với tài khoản đó. Ctrl+F khi đang mở một hội thoại để chỉ tìm trong hội thoại đó.".to_string(),
+                None => "Gõ để tìm hội thoại và người trong danh bạ theo tên, tin nhắn theo nội dung, hoặc dán SĐT / link zalo.me để nhắn tin với tài khoản đó. Ctrl+F khi đang mở một hội thoại để chỉ tìm trong hội thoại đó.".to_string(),
             };
             return div()
                 .p(px(12.))
@@ -507,18 +665,22 @@ impl GlobalSearch {
                 .into_any_element();
         }
         let mut ix = 0usize;
-        // Tab lọc theo kênh: Tất cả | Zalo | Lotus Chat.
-        if self.multi() {
+        // Tab lọc: Tất cả | Lotus Chat | Zalo | Danh bạ (tab theo kênh chỉ khi có từ 2 kênh).
+        if self.scope.is_none() {
             let mut tabs = div().flex().gap(px(4.)).px(px(10.)).pt(px(8.)).pb(px(2.));
-            let own = self.client.kind();
-            let kinds: Vec<AccountKind> = std::iter::once(own).chain(self.others.iter().map(|a| a.kind)).collect();
-            let entries: Vec<(Option<AccountKind>, String)> = std::iter::once((None, "Tất cả".to_string()))
-                .chain(kinds.into_iter().map(|k| (Some(k), k.service_name().to_string())))
-                .collect();
-            for (ti, (kind, label)) in entries.into_iter().enumerate() {
-                let n = self.convs.iter().filter(|c| kind.is_none_or(|k| k == c.0)).count()
-                    + self.msgs.iter().filter(|m| kind.is_none_or(|k| k == m.kind)).count();
-                let on = self.tab == kind;
+            let mut entries = vec![(Tab::All, "Tất cả".to_string())];
+            if self.multi() {
+                entries.extend(self.channels().into_iter().map(|(k, ..)| (Tab::Kind(k), k.service_name().to_string())));
+            }
+            entries.push((Tab::Contacts, "Danh bạ".to_string()));
+            for (ti, (tab, label)) in entries.into_iter().enumerate() {
+                let within = |kind: AccountKind| tab == Tab::All || tab == Tab::Kind(kind);
+                let n = if tab == Tab::Contacts {
+                    self.contacts.len()
+                } else {
+                    self.convs.iter().filter(|c| within(c.0)).count() + self.msgs.iter().filter(|m| within(m.kind)).count()
+                };
+                let on = self.tab == tab;
                 tabs = tabs.child(
                     div()
                         .id(("gs-tab", ti))
@@ -534,7 +696,7 @@ impl GlobalSearch {
                         // Không cướp focus khỏi ô tìm (mất focus → hộp kết quả đóng).
                         .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.tab = kind;
+                            this.tab = tab;
                             this.selected = 0;
                             cx.notify();
                         })),
@@ -542,7 +704,7 @@ impl GlobalSearch {
             }
             list = list.child(tabs);
         }
-        let tagged = self.multi() && self.tab.is_none();
+        let tagged = self.multi() && !matches!(self.tab, Tab::Kind(_));
         if !matches!(self.user, UserLookup::Off) && self.tab_allows(AccountKind::Zalo) {
             list = list.child(Self::section("Tài khoản Zalo"));
             let status = |text: SharedString, color: u32| {
@@ -662,6 +824,73 @@ impl GlobalSearch {
                 );
                 ix += 1;
             }
+        }
+        // Danh bạ: tab riêng hiện mọi người khớp; tab khác chỉ gợi ý người CHƯA có hội thoại.
+        let only_contacts = self.tab == Tab::Contacts && self.scope.is_none();
+        let shown = self.shown_contacts();
+        if !shown.is_empty() || only_contacts {
+            list = list.child(Self::section(if only_contacts { "Danh bạ" } else { "Danh bạ · chưa nhắn tin" }));
+        }
+        let note = |text: String, color: u32| {
+            div().px(px(16.)).py(px(6.)).text_size(px(13.)).text_color(rgb(color)).child(SharedString::from(text))
+        };
+        let more = self.contacts.len().saturating_sub(shown.len());
+        for ci in shown {
+            let h = &self.contacts[ci];
+            let on = ix == self.selected;
+            let i = ix;
+            let name = if h.contact.display_name.is_empty() { h.contact.user_id.clone() } else { h.contact.display_name.clone() };
+            let hl: Vec<_> = fold_match(&name, &q)
+                .map(|r| (r, HighlightStyle { font_weight: Some(FontWeight::BOLD), color: Some(rgb(theme::YELLOW).into()), ..Default::default() }))
+                .into_iter()
+                .collect();
+            list = list.child(
+                div()
+                    .id(("gs-contact", i))
+                    .mx(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(rgb(theme::BG_HOVER)))
+                    .when(!on, |d| d.hover(|s| s.bg(rgb(theme::BG_HOVER))))
+                    .child(images::avatar(&h.contact.avatar, &name, 32.0, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme::TEXT_BRIGHT))
+                            .child(StyledText::new(SharedString::from(name)).with_highlights(hl)),
+                    )
+                    .children(tagged.then(|| ui::account_tag(h.kind)))
+                    .child(div().flex_none().text_size(px(11.)).text_color(rgb(theme::TEXT_DIM)).child(SharedString::from(
+                        if h.contact.phone.is_empty() { "Nhắn tin".to_string() } else { h.contact.phone.clone() },
+                    )))
+                    .on_click(cx.listener(move |this, _, _, cx| this.activate(i, cx))),
+            );
+            ix += 1;
+        }
+        if only_contacts {
+            let loading = self.books.iter().any(|b| b.loading && b.list.is_empty());
+            for b in self.books.iter().filter(|b| b.list.is_empty()) {
+                if let Some(e) = &b.error {
+                    list = list.child(note(format!("Không tải được danh bạ {}: {e}", b.kind.service_name()), theme::RED));
+                }
+            }
+            if loading {
+                list = list.child(note("Đang tải danh bạ…".into(), theme::TEXT_DIM));
+            } else if self.contacts.is_empty() {
+                list = list.child(note("Không có ai trong danh bạ khớp.".into(), theme::TEXT_DIM));
+            } else if more > 0 {
+                list = list.child(note(format!("Còn {more} người khác — gõ thêm để thu hẹp."), theme::TEXT_DIM));
+            }
+            return list.into_any_element();
         }
         list = list.child(Self::section(match &self.scope {
             Some(s) => format!("Tin nhắn trong {}", s.title),
@@ -842,7 +1071,7 @@ impl Render for GlobalSearch {
         };
         if compact {
             let panel_w = (f32::from(viewport.width) - 32.).min(SEARCH_W + 40.);
-            let button = ui::icon_button("gs-compact", "search", "Tìm hội thoại hoặc tin nhắn (Ctrl+F)").on_click(cx.listener(
+            let button = ui::icon_button("gs-compact", "search", "Tìm hội thoại, danh bạ hoặc tin nhắn (Ctrl+F)").on_click(cx.listener(
                 |this, _, window, cx| {
                     this.open = true;
                     let fh = this.input.read(cx).focus_handle(cx);
@@ -936,6 +1165,25 @@ impl Render for GlobalSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_matching() {
+        let c = |name: &str, phone: &str| Contact { display_name: name.into(), phone: phone.into(), ..Default::default() };
+        let rank = |name: &str, phone: &str, q: &str| contact_rank(&c(name, phone), &ui::fold_vn(q));
+        assert_eq!(rank("Mẹ Cún", "", "me"), Some(0));
+        assert_eq!(rank("Nguyễn Nam Sơn", "", "sơn"), Some(1));
+        assert_eq!(rank("Nguyễn Nam Sơn", "", "nam son"), Some(1));
+        assert_eq!(rank("Customer", "", "me"), Some(2));
+        assert_eq!(rank("An", "0912", "me"), None);
+        // Cùng một số, viết kiểu nào cũng ra.
+        for phone in ["84989123456", "+84989123456", "0989123456"] {
+            for q in ["0989123456", "84989123456", "+84 989 123 456", "0989.123", "123456"] {
+                assert_eq!(rank("An", phone, q), Some(3), "{phone} / {q}");
+            }
+        }
+        assert_eq!(rank("An", "0989123456", "09"), None); // quá ngắn
+        assert_eq!(rank("An", "", "0989"), None);
+    }
 
     #[test]
     fn folded_match_maps_back() {

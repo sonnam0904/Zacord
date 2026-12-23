@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::mtproto::{Client, RpcError};
-use super::tl::Writer;
+use super::tl::{Writer, VECTOR};
+use super::upload::{self, Media, Outgoing};
 use super::{API_HASH, API_ID, BUILT_IN_DCS, MAIN_DC};
 use crate::{now_ms, respond, s, sse_head, Request};
 
@@ -74,6 +75,46 @@ struct Cache {
     full_at: i64,
     main_full: Value,
     side_full: (Value, Value),
+    /// Số chưa đọc theo hội thoại — LUÔN là số của máy chủ Lotus (dialog.unread_count / still_unread_count);
+    /// tin vừa đến được cộng tạm rồi `spawn_unread_loop` hỏi lại máy chủ.
+    unread: HashMap<String, Unread>,
+    /// Hội thoại cần hỏi lại số chưa đọc ở lượt tới.
+    unread_dirty: HashSet<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Unread {
+    count: i64,
+    read_max: i64, // id tin cuối đã đọc
+    top: i64,      // id tin mới nhất đã biết (mốc gửi khi đánh dấu đã đọc)
+    alias: bool,   // chat qua bí danh: getPeerDialogs không trả hội thoại này
+}
+
+/// Ghi số chưa đọc từ `dialogs` máy chủ vừa trả → các hội thoại có số THAY ĐỔI.
+fn note_unread(map: &mut HashMap<String, Unread>, dialogs: &Value) -> Vec<(String, i64)> {
+    let mut changed = Vec::new();
+    for d in dialogs.as_array().into_iter().flatten().filter(|d| d["_"] == "dialog") {
+        let alias = d["peer"]["_"] == "peerUserAlias";
+        let conv = if alias { Some(i64v(&d["peer"]["user_id"]).to_string()) } else { conv_of_peer(&d["peer"]) };
+        let Some(conv) = conv else { continue };
+        // "Đánh dấu chưa đọc" (không có tin mới) → tính là 1 để hội thoại vẫn hiện chưa xem.
+        let count = i64v(&d["unread_count"]).max((d["unread_mark"] == true) as i64);
+        let u = map.entry(conv.clone()).or_default();
+        if u.count != count {
+            changed.push((conv, count));
+        }
+        *u = Unread { count, read_max: i64v(&d["read_inbox_max_id"]), top: i64v(&d["top_message"]).max(u.top), alias };
+    }
+    changed
+}
+
+/// Ghi đè `unread` trong danh sách hội thoại (có thể là bản nhớ tạm) bằng số mới nhất đã biết.
+fn patch_unread(map: &HashMap<String, Unread>, v: &mut Value) {
+    for c in v["conversations"].as_array_mut().into_iter().flatten() {
+        if let Some(u) = c["convId"].as_str().and_then(|id| map.get(id)) {
+            c["unread"] = json!(u.count);
+        }
+    }
 }
 
 pub struct Lotus {
@@ -94,6 +135,8 @@ pub struct Lotus {
     lota_wait: Mutex<Option<(i64, Sender<String>)>>,
     /// Mỗi lúc chỉ một yêu cầu gửi Lota (tránh lẫn câu trả lời của hai yêu cầu).
     lota_flight: Mutex<()>,
+    /// Cỡ một phần khi tải tệp lớn (help.getConfig → max_size_for_single_upload_other).
+    part_size: AtomicU64,
 }
 
 fn session_path() -> std::path::PathBuf {
@@ -209,6 +252,103 @@ mod tests {
     }
 
     #[test]
+    fn unread_follows_server() {
+        use super::{note_unread, patch_unread, Unread};
+        use serde_json::json;
+        let mut map = std::collections::HashMap::new();
+        let dialogs = |n: i64, mark: bool| json!([
+            {"_": "dialog", "peer": {"_": "peerChat", "chat_id": 7}, "unread_count": n, "read_inbox_max_id": 10, "top_message": 15},
+            {"_": "dialog", "peer": {"_": "peerUser", "user_id": 3}, "unread_count": 0, "unread_mark": mark, "top_message": 4},
+            {"_": "dialogFolder"},
+        ]);
+        assert_eq!(note_unread(&mut map, &dialogs(5, false)), vec![("-7".to_string(), 5)]);
+        assert_eq!(map["-7"], Unread { count: 5, read_max: 10, top: 15, alias: false });
+        assert!(note_unread(&mut map, &dialogs(5, false)).is_empty()); // không đổi → không báo
+        assert_eq!(note_unread(&mut map, &dialogs(0, true)), vec![("-7".to_string(), 0), ("3".to_string(), 1)]);
+        // Danh sách nhớ tạm mang số cũ → được thay bằng số mới.
+        let mut v = json!({"conversations": [{"convId": "-7", "unread": 5}, {"convId": "99", "unread": 2}]});
+        patch_unread(&map, &mut v);
+        assert_eq!((&v["conversations"][0]["unread"], &v["conversations"][1]["unread"]), (&json!(0), &json!(2)));
+    }
+
+    #[test]
+    fn links_in_text() {
+        use super::links_json;
+        use serde_json::json;
+        // "😀" = 2 đơn vị UTF-16; "đây" xuất hiện 2 lần, link gắn vào lần thứ hai.
+        let text = "😀 đây rồi, xem đây nhé vnexpress.net";
+        let at = |s: &str, n: usize| text.match_indices(s).nth(n).map(|(i, _)| text[..i].encode_utf16().count()).unwrap();
+        let l = links_json(text, &json!([
+            {"_": "messageEntityUrl", "offset": at("vnexpress", 0), "length": 13},
+            {"_": "messageEntityTextUrl", "offset": at("đây", 1), "length": 3, "url": "https://bizfly.vn/a"},
+            {"_": "messageEntityTextUrl", "offset": 0, "length": 2, "url": "file:///etc/passwd"},
+            {"_": "messageEntityTextUrl", "offset": 30, "length": 99, "url": "https://x.vn"},
+            {"_": "messageEntityBold", "offset": 0, "length": 2},
+        ]));
+        assert_eq!(json!(l), json!([
+            {"text": "đây", "url": "https://bizfly.vn/a", "nth": 1},
+            {"text": "vnexpress.net", "url": "https://vnexpress.net", "nth": 0},
+        ]));
+        assert_eq!(super::web_url("javascript:alert(1)"), None);
+        assert_eq!(super::web_url("a.vn:8080/x").as_deref(), Some("https://a.vn:8080/x"));
+    }
+
+    /// Các tình huống realtime: tin mới, tin lặp, tin hệ thống, đọc ở máy khác.
+    #[test]
+    fn unread_realtime_events() {
+        use super::{Lotus, Unread};
+        use serde_json::{json, Value};
+        let l = Lotus::for_test();
+        let (tx, rx) = std::sync::mpsc::channel();
+        l.subscribers.lock().unwrap().push(tx);
+        let last = || -> Option<Value> {
+            let frames: Vec<String> = rx.try_iter().filter(|f: &String| f.starts_with("event: unread")).collect();
+            frames.last().map(|f| serde_json::from_str::<Value>(f.split("data: ").nth(1).unwrap().trim()).unwrap()["items"][0].clone())
+        };
+        l.cache.lock().unwrap().unread.insert("-7".into(), Unread { count: 2, read_max: 10, top: 12, alias: false });
+        let msg = |id: i64| json!({"_": "updateNewMessage", "message": {"_": "message", "id": id, "date": 1, "message": "hi", "from_id": 3,
+                                    "to_id": {"_": "peerChat", "chat_id": 7}, "media": {"_": "messageMediaEmpty"}}});
+        l.on_single_update(&msg(13));
+        assert_eq!(last(), Some(json!({"convId": "-7", "unread": 3})));
+        l.on_single_update(&msg(13)); // máy chủ đẩy lặp
+        assert_eq!(last(), None);
+        let mut out = msg(14);
+        out["message"]["out"] = json!(true);
+        l.on_single_update(&out);
+        assert_eq!(last(), None);
+        l.on_single_update(&json!({"_": "updateReadHistoryInbox", "peer": {"_": "peerChat", "chat_id": 7}, "max_id": 14, "still_unread_count": 0}));
+        assert_eq!(last(), Some(json!({"convId": "-7", "unread": 0})));
+        assert!(l.cache.lock().unwrap().unread_dirty.contains("-7"));
+        l.on_single_update(&json!({"_": "updateReadChannelInbox", "channel_id": 5, "max_id": 9, "still_unread_count": 4}));
+        assert_eq!(last(), Some(json!({"convId": "-1005", "unread": 4})));
+    }
+
+    /// InputMedia ghi ra phải đọc lại được bằng đúng schema trích từ client.
+    #[test]
+    fn input_media_round_trips_through_schema() {
+        use super::super::{tl, upload::{Body, Media, Outgoing}};
+        use serde_json::json;
+        let token = json!({"bucket_name": "b", "auth_id": "77", "key": "k", "upload_id": "u"});
+        let read = |o: &Outgoing, etags: &[(i32, String)]| {
+            let mut w = tl::Writer::default();
+            super::write_media(&mut w, o, 5, "a_b", &token, etags);
+            let mut r = tl::Reader::new(&w.0);
+            let v = tl::decode_boxed(&mut r, 0).unwrap();
+            assert_eq!(r.i, w.0.len(), "thừa / thiếu byte");
+            v
+        };
+        let mut o = Outgoing { body: Body::Bytes(b"abc".to_vec()), size: 3, name: "ả b.jpg".into(), mime: "image/jpeg", media: Media::Photo { w: 4, h: 3 } };
+        let v = read(&o, &[]);
+        assert_eq!((&v["_"], &v["w"], &v["h"], &v["auth_id"], &v["file_name"]), (&json!("inputMediaPhotoCdn"), &json!(4), &json!(3), &json!("77"), &json!("a_b")));
+        assert_eq!((&v["id"]["id"], &v["id"]["file_reference"]), (&json!("5"), &json!("900150983cd24fb0d6963f7d28e17f72")));
+        o.media = Media::Gif { w: 4, h: 3 };
+        let v = read(&o, &[(1, "\"e1\"".into()), (2, "\"e2\"".into())]);
+        assert_eq!((&v["_"], &v["key"], &v["upload_id"]), (&json!("inputMediaUploadDocumentCDN"), &json!("k"), &json!("u")));
+        assert_eq!(v["completed_parts"][1], json!({"_": "completedPart", "part_number": 2, "etag": "\"e2\""}));
+        assert_eq!((&v["attributes"][0]["file_name"], v["attributes"].as_array().unwrap().len()), (&json!("ả b.jpg"), 3));
+    }
+
+    #[test]
     fn count_login_data_is_one_utf16_unit() {
         assert_eq!(super::count_login_data(816_008), "\u{7388}".as_bytes()); // 0xC7388 → U+7388
         assert_eq!(super::count_login_data(0x41), b"A");
@@ -274,8 +414,14 @@ fn dc_addr(dc: i32) -> String {
 }
 
 impl Lotus {
-    pub fn new() -> Arc<Lotus> {
-        let lotus = Arc::new_cyclic(|this| Lotus {
+    /// Đối tượng rỗng: không đọc phiên đã lưu, không mạng, không luồng nền.
+    #[cfg(test)]
+    fn for_test() -> Arc<Lotus> {
+        Self::empty()
+    }
+
+    fn empty() -> Arc<Lotus> {
+        Arc::new_cyclic(|this| Lotus {
             this: this.clone(),
             client: Mutex::new(None),
             dc: Mutex::new(MAIN_DC),
@@ -288,16 +434,32 @@ impl Lotus {
             conv_flight: Mutex::new(()),
             lota_wait: Mutex::new(None),
             lota_flight: Mutex::new(()),
-        });
+            part_size: AtomicU64::new(upload::SINGLE_MAX),
+        })
+    }
+
+    pub fn new() -> Arc<Lotus> {
+        let lotus = Self::empty();
+        lotus.spawn_unread_loop();
         // Có phiên cũ → kiểm tra còn hiệu lực (ở nền, không chặn việc mở cổng HTTP).
         let l = lotus.clone();
         std::thread::spawn(move || {
             if l.load_session().is_some() {
-                match l.fetch_me() {
+                // Máy chủ bận (FLOOD_WAIT) / rớt mạng → thử lại; chỉ 401 mới là phiên hỏng thật.
+                let mut me = l.fetch_me();
+                for _ in 0..10 {
+                    if !matches!(&me, Err(e) if e.code != 401) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(6));
+                    me = l.fetch_me();
+                }
+                match me {
                     Ok(_) => {
                         eprintln!("lotus: đã đăng nhập (phiên đã lưu)");
                         l.start_updates();
                     }
+                    Err(e) if e.code != 401 => eprintln!("lotus: chưa đăng nhập lại được ({e}) — giữ nguyên phiên đã lưu"),
                     Err(e) => {
                         // Khoá vĩnh viễn hỏng (vd đăng nhập dở) → bỏ, lần quét QR tới tạo khoá mới.
                         eprintln!("lotus: phiên đã lưu không dùng được ({e}) — cần quét QR lại");
@@ -357,7 +519,14 @@ impl Lotus {
                         .flatten()
                         .map(|d| format!("{}={}:{}", d["id"], d["ip_address"].as_str().unwrap_or("?"), d["port"]))
                         .collect();
-                    eprintln!("lotus: help.getConfig OK — this_dc={} pfs_enabled={} dc: {}", c["this_dc"], c["pfs_enabled"] == true, dcs.join(" "));
+                    let part = i64v(&c["max_size_for_single_upload_other"]);
+                    if part > 0 {
+                        self.part_size.store(part as u64, Ordering::Relaxed);
+                    }
+                    eprintln!(
+                        "lotus: help.getConfig OK — this_dc={} pfs_enabled={} cỡ phần tải lên={part} (di động {}, ảnh ≤ {}, tệp ≤ {}) dc: {}",
+                        c["this_dc"], c["pfs_enabled"] == true, c["max_size_for_single_upload_mobile"], c["max_size_image"], c["max_size_file"], dcs.join(" ")
+                    );
                 }
                 Err(e) => eprintln!("lotus: help.getConfig OK ({} byte, không giải mã được: {e})", r.len()),
             },
@@ -599,6 +768,10 @@ impl Lotus {
         if !mentions.is_empty() {
             o["mentions"] = json!(mentions);
         }
+        let links = links_json(m["message"].as_str().unwrap_or(""), &m["entities"]);
+        if !links.is_empty() {
+            o["links"] = json!(links);
+        }
         // Trả lời tin khác → khối trích dẫn theo định dạng GUI (globalMsgId/cliMsgId/msg/ownerId).
         let reply = i64v(&m["reply_to_msg_id"]);
         if reply > 0 {
@@ -667,15 +840,31 @@ impl Lotus {
 
     /// Danh bạ (contacts.getContacts) → [{userId, displayName, avatar, phone}].
     fn contacts(&self) -> Result<Value, RpcError> {
-        let mut w = Writer::new(0xa630f6fb);
-        w.i32(0).i32(0).i32(0).i32(1000);
-        let res = self.call(&w.0)?;
-        self.ingest(&res);
-        let list: Vec<Value> = res["contacts"]
-            .as_array()
+        // Danh bạ dài: máy chủ trả từng trang (contacts.contactsSlice) → lấy tiếp tới khi hết người mới.
+        let (mut ids, mut seen) = (Vec::new(), HashSet::new());
+        let mut offset = 0;
+        for _ in 0..20 {
+            let mut w = Writer::new(0xa630f6fb);
+            w.i32(0).i32(0).i32(offset).i32(1000);
+            let res = match self.call_retry(&w.0) {
+                Ok(v) => v,
+                Err(e) if ids.is_empty() => return Err(e),
+                Err(e) => {
+                    eprintln!("lotus: danh bạ trang sau lỗi: {e}");
+                    break;
+                }
+            };
+            self.ingest(&res);
+            let page: Vec<i64> = res["contacts"].as_array().into_iter().flatten().map(|c| i64v(&c["user_id"])).collect();
+            offset += page.len() as i32;
+            let before = ids.len();
+            ids.extend(page.into_iter().filter(|&id| seen.insert(id)));
+            if res["_"] != "contacts.contactsSlice" || ids.len() == before {
+                break;
+            }
+        }
+        let list: Vec<Value> = ids
             .into_iter()
-            .flatten()
-            .map(|c| i64v(&c["user_id"]))
             .filter(|&id| id != 0 && id != self.my_id())
             .map(|id| {
                 let p = self.profile(id);
@@ -1240,6 +1429,28 @@ impl Lotus {
                 }
                 self.broadcast("secure_folder_changed", &json!({}));
             }
+            // Đã đọc ở thiết bị khác (hoặc ở đây): máy chủ báo luôn số còn chưa đọc.
+            "updateReadHistoryInbox" | "updateReadHistoryInboxAlias" | "updateReadHistoryInboxWaitingGroup" | "updateReadChannelInbox" => {
+                let conv = match u["_"].as_str() {
+                    Some("updateReadChannelInbox") => Some(format!("-100{}", i64v(&u["channel_id"]))),
+                    _ => conv_of_peer(&u["peer"]),
+                };
+                let Some(conv) = conv else { return };
+                let (left, max) = (i64v(&u["still_unread_count"]).max(0), i64v(&u["max_id"]));
+                {
+                    let mut c = self.cache.lock().unwrap();
+                    let e = c.unread.entry(conv.clone()).or_default();
+                    e.count = left;
+                    e.read_max = e.read_max.max(max);
+                    c.unread_dirty.insert(conv.clone());
+                }
+                self.broadcast_unread(&[(conv, left)]);
+            }
+            "updateDialogUnreadMark" => {
+                if let Some(conv) = conv_of_peer(&u["peer"]["peer"]).or_else(|| conv_of_peer(&u["peer"])) {
+                    self.cache.lock().unwrap().unread_dirty.insert(conv);
+                }
+            }
             "updateMessageReactions" => {
                 let Some(conv) = conv_of_peer(&u["peer"]) else { return };
                 let id = i64v(&u["msg_id"]).to_string();
@@ -1276,7 +1487,109 @@ impl Lotus {
                 c.conv_at = 0; // danh sách hội thoại đổi (tin mới / hội thoại mới) → lượt sau lấy lại
             }
             self.broadcast("message", &j);
+            self.count_new_message(m, &j);
         }
+    }
+
+    // ---- số chưa đọc ----
+
+    fn broadcast_unread(&self, items: &[(String, i64)]) {
+        if !items.is_empty() {
+            let items: Vec<Value> = items.iter().map(|(c, n)| json!({ "convId": c, "unread": n })).collect();
+            self.broadcast("unread", &json!({ "items": items }));
+        }
+    }
+
+    /// Tin vừa đến: cộng tạm để badge hiện ngay, rồi hẹn hỏi lại số thật. GUI không tự cộng.
+    fn count_new_message(&self, m: &Value, j: &Value) {
+        let Some(conv) = j["convId"].as_str() else { return };
+        let id = i64v(&m["id"]);
+        let mut c = self.cache.lock().unwrap();
+        c.unread_dirty.insert(conv.to_string());
+        let u = c.unread.entry(conv.to_string()).or_default();
+        // Tin đã tính rồi (máy chủ đẩy lặp / số đã gồm tin này) → không cộng nữa.
+        let fresh = id > u.top && id > u.read_max;
+        u.top = u.top.max(id);
+        if fresh && m["out"] != true && j["type"] != "service" {
+            u.count += 1;
+            let item = [(conv.to_string(), u.count)];
+            drop(c);
+            self.broadcast_unread(&item);
+        }
+    }
+
+    /// Nền: gom các hội thoại vừa đổi rồi hỏi lại số chưa đọc (≤ 1 lượt / 1,5 giây); mỗi phút đối chiếu lại
+    /// cả danh sách mới hoạt động, hội thoại ghim và hội thoại đang có tin chưa đọc (bù thông báo bị lỡ).
+    fn spawn_unread_loop(&self) {
+        let this = self.this.clone();
+        std::thread::spawn(move || {
+            let mut full_at = now_ms();
+            loop {
+                std::thread::sleep(Duration::from_millis(1500));
+                let Some(l) = this.upgrade() else { return };
+                if !l.logged_in() || l.subscribers.lock().unwrap().is_empty() {
+                    continue;
+                }
+                let full = now_ms() - full_at > 60_000;
+                if full {
+                    full_at = now_ms();
+                }
+                if let Err(e) = l.sync_unread(full) {
+                    eprintln!("lotus: đồng bộ số chưa đọc lỗi: {e}");
+                    drop(l);
+                    std::thread::sleep(Duration::from_secs(15));
+                }
+            }
+        });
+    }
+
+    fn sync_unread(&self, full: bool) -> Result<(), RpcError> {
+        let convs: Vec<String> = {
+            let mut guard = self.cache.lock().unwrap();
+            let c = &mut *guard;
+            let mut set = std::mem::take(&mut c.unread_dirty);
+            if full {
+                set.extend(c.pinned.iter().cloned());
+                set.extend(c.unread.iter().filter(|(_, u)| u.count > 0).map(|(k, _)| k.clone()));
+            }
+            set.retain(|k| !c.unread.get(k).is_some_and(|u| u.alias));
+            set.into_iter().collect()
+        };
+        let apply = |res: &Value| {
+            let changed = note_unread(&mut self.cache.lock().unwrap().unread, &res["dialogs"]);
+            self.broadcast_unread(&changed);
+        };
+        if full {
+            // Trang đầu getDialogs = hội thoại mới hoạt động nhất.
+            let mut w = Writer::new(0xa0ee3b73);
+            w.i32(0).i32(0).i32(0).u32(INPUT_PEER_EMPTY).i32(100).i32(0);
+            let res = self.call(&w.0)?;
+            self.ingest(&res);
+            apply(&res);
+        }
+        for (ix, chunk) in convs.chunks(50).enumerate() {
+            let peers: Vec<Peer> = chunk.iter().filter_map(|c| self.peer(c)).collect();
+            if peers.is_empty() {
+                continue;
+            }
+            let mut w = Writer::new(0xe470bcfd); // messages.getPeerDialogs
+            w.u32(VECTOR).i32(peers.len() as i32);
+            for p in &peers {
+                w.u32(0xfcaafeb7); // inputDialogPeer
+                self.write_input_peer(&mut w, p);
+            }
+            match self.call(&w.0) {
+                Ok(res) => apply(&res),
+                Err(e) => {
+                    // Bị giới hạn tần suất → để lại cho lượt sau. Lỗi khác: lượt đối chiếu mỗi phút sẽ bù.
+                    if e.message.starts_with("FLOOD_WAIT_") {
+                        self.cache.lock().unwrap().unread_dirty.extend(convs[ix * 50..].iter().cloned());
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
     }
 
     // ---- đăng nhập QR ----
@@ -1446,12 +1759,16 @@ impl Lotus {
             let c = self.cache.lock().unwrap();
             if now_ms() - c.conv_at < 10_000 {
                 if let Some(v) = &c.last_conversations {
-                    return Ok(v.clone());
+                    let mut v = v.clone();
+                    patch_unread(&c.unread, &mut v);
+                    return Ok(v);
                 }
             }
         }
-        let v = self.conversations_fetch()?;
-        self.cache.lock().unwrap().conv_at = now_ms();
+        let mut v = self.conversations_fetch()?;
+        let mut c = self.cache.lock().unwrap();
+        c.conv_at = now_ms();
+        patch_unread(&c.unread, &mut v);
         Ok(v)
     }
 
@@ -1462,7 +1779,9 @@ impl Lotus {
         w.i32(0);
         let pinned_res = match self.call(&w.0) {
             Ok(v) => {
-                self.cache.lock().unwrap().pinned_raw = v.clone();
+                let mut c = self.cache.lock().unwrap();
+                c.pinned_raw = v.clone();
+                note_unread(&mut c.unread, &v["dialogs"]);
                 v
             }
             Err(e) if e.code == 401 => return Err(e),
@@ -1487,7 +1806,9 @@ impl Lotus {
         };
         self.ingest(&res);
         let (full_at, main_full, side_cache) = {
-            let c = self.cache.lock().unwrap();
+            let mut c = self.cache.lock().unwrap();
+            // Chỉ ghi số từ dữ liệu VỪA lấy; phần ghép từ lượt cũ bên dưới dùng số trong `unread`.
+            note_unread(&mut c.unread, &res["dialogs"]);
             (c.full_at, c.main_full.clone(), c.side_full.clone())
         };
         let incremental = now_ms() - full_at < 300_000 && main_full.is_object();
@@ -1531,6 +1852,8 @@ impl Lotus {
             let convo_res = side("getConvoDialogsWithOffset", w);
             self.ingest(&convo_res);
             let mut c = self.cache.lock().unwrap();
+            note_unread(&mut c.unread, &ignored_res["dialogs"]);
+            note_unread(&mut c.unread, &convo_res["dialogs"]);
             c.full_at = now_ms();
             c.main_full = res.clone();
             c.side_full = (ignored_res.clone(), convo_res.clone());
@@ -1609,6 +1932,7 @@ impl Lotus {
                 }
             };
             self.ingest(&page);
+            note_unread(&mut self.cache.lock().unwrap().unread, &page["dialogs"]);
             let fresh = page["dialogs"]
                 .as_array()
                 .into_iter()
@@ -1974,7 +2298,11 @@ impl Lotus {
         }
         w.string(text).i64(random_id);
         let res = self.call(&w.0)?;
-        // Máy chủ trả updateShortSentMessage (DM) hoặc updates (nhóm) → hiện tin của mình ngay.
+        Ok(self.emit_sent(conv, text, &res))
+    }
+
+    /// Kết quả gửi tin: máy chủ trả updateShortSentMessage (DM) hoặc updates (nhóm) → hiện tin của mình ngay.
+    fn emit_sent(&self, conv: &str, text: &str, res: &Value) -> Value {
         let msg_id = match res["_"].as_str().unwrap_or("") {
             "updateShortSentMessage" => {
                 let to = match self.peer(conv) {
@@ -1983,31 +2311,159 @@ impl Lotus {
                     Some(Peer::Channel { id, .. }) => json!({ "_": "peerChannel", "channel_id": id }),
                     None => Value::Null,
                 };
-                let m = json!({ "_": "message", "out": true, "id": res["id"], "date": res["date"],
-                                "message": text, "from_id": self.my_id(), "to_id": to });
+                let m = json!({ "_": "message", "out": true, "id": res["id"], "date": res["date"], "message": text,
+                                "from_id": self.my_id(), "to_id": to, "media": res["media"], "entities": res["entities"] });
                 self.emit_message(&m);
                 res["id"].clone()
             }
             _ => {
-                self.on_update(&res);
+                self.on_update(res);
                 Value::Null
             }
         };
-        Ok(json!({ "ok": true, "msgId": msg_id, "cliMsgId": msg_id }))
+        json!({ "ok": true, "msgId": msg_id, "cliMsgId": msg_id })
     }
 
+    // ---- gửi ảnh / tệp ----
+
+    /// Gửi lần lượt từng tệp (giữ đúng thứ tự); chú thích đi kèm tệp đầu tiên gửi được. Tệp lỗi không chặn
+    /// tệp sau: liệt kê ở `failed` như zca-server. Lỗi hết → Err.
+    fn send_attachments(&self, conv: &str, text: &str, items: &[Value], upload_id: &str) -> Result<Value, RpcError> {
+        let bad = |message: String| RpcError { code: 400, message };
+        if self.peer(conv).is_none() {
+            return Err(RpcError { code: 404, message: "không rõ hội thoại".into() });
+        }
+        let mut failed: Vec<String> = Vec::new();
+        let mut ready: Vec<Outgoing> = Vec::new();
+        for item in items {
+            let Some((src, name)) = upload::source(item) else { continue };
+            match upload::prepare(&src, &name) {
+                Ok(o) => ready.push(o),
+                Err(e) => failed.push(format!("{name}: {e}")),
+            }
+        }
+        let total: u64 = ready.iter().map(|o| o.size).sum();
+        let (mut sent, mut percent) = (0u64, 0u64);
+        let mut progress = |n: u64| {
+            sent += n;
+            // Chỉ báo khi % đổi để không dội SSE.
+            let now = sent.min(total) * 100 / total.max(1);
+            if !upload_id.is_empty() && now != percent {
+                percent = now;
+                let data = json!({ "uploadId": upload_id, "threadId": conv, "sent": sent.min(total), "total": total });
+                self.broadcast("upload_progress", &data);
+            }
+        };
+        if ready.is_empty() {
+            return Err(bad(if failed.is_empty() { "không có tệp nào để gửi".into() } else { failed.join("; ") }));
+        }
+        let mut up = self.upload_client()?;
+        let mut caption = text;
+        let mut last = None;
+        for o in &ready {
+            if !up.is_alive() {
+                up = self.upload_client()?; // tệp trước tải lâu, phiên phụ rớt
+            }
+            match self.send_media(&up, conv, caption, o, &mut progress) {
+                Ok(v) => {
+                    caption = "";
+                    last = Some(v);
+                }
+                Err(e) => {
+                    eprintln!("lotus: gửi tệp lỗi ({:?}, {} byte): {e}", o.media, o.size);
+                    failed.push(format!("{}: {e}", o.name));
+                }
+            }
+        }
+        up.close();
+        match last {
+            Some(mut v) => {
+                v["failed"] = json!(failed);
+                Ok(v)
+            }
+            None => Err(bad(failed.join("; "))),
+        }
+    }
+
+    /// Phiên MTProto RIÊNG cho `upload.*`, cùng auth key. Máy chủ Lotus gắn mỗi phiên với loại dịch vụ của
+    /// lệnh đầu tiên: gọi `upload.*` trên phiên chính luôn bị "501 OTHER" (thử 2026-12-23).
+    fn upload_client(&self) -> Result<Arc<Client>, RpcError> {
+        let main = self.client()?;
+        let (c, _updates) = Client::connect(main.dc, &dc_addr(main.dc), Some(main.perm_key))?;
+        Ok(c)
+    }
+
+    /// Tải một tệp lên CDN rồi gửi thành tin (messages.sendMedia). Trình tự: xem upload.rs.
+    fn send_media(&self, up: &Client, conv: &str, text: &str, o: &Outgoing, progress: &mut dyn FnMut(u64)) -> Result<Value, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let fail = |message: String| RpcError { code: 400, message };
+        let random = || i64::from_le_bytes(super::crypto::random_bytes(8).try_into().unwrap());
+        let file_id = random();
+        let name = o.cdn_name();
+        let multi = o.size > upload::SINGLE_MAX;
+
+        let mut w = Writer::new(if multi { 0x12728882 } else { 0xb304a510 });
+        w.i64(file_id).string(&name).i32(o.size as i32).string(o.mime);
+        // Lỗi máy chủ thường chỉ là "501 OTHER" → ghi rõ hỏng ở bước nào.
+        let at = |step: &'static str| move |e: RpcError| RpcError { message: format!("{} ({step})", e.message), ..e };
+        let token = up.invoke(&w.0).map_err(at("xin URL tải lên"))?;
+        let mut etags: Vec<(i32, String)> = Vec::new();
+        if multi {
+            let tokens = token["tokens"].as_array().filter(|t| !t.is_empty()).ok_or_else(|| fail("máy chủ không cấp URL tải lên".into()))?;
+            let parts = upload::split_parts(o.size, self.part_size.load(Ordering::Relaxed), tokens.len() as u64);
+            let mut tokens: Vec<(i64, &str)> =
+                tokens.iter().map(|t| (i64v(&t["part_number"]), t["presign_url"].as_str().unwrap_or(""))).collect();
+            tokens.sort_by_key(|t| t.0);
+            if parts.len() != tokens.len() {
+                return Err(fail(format!("số phần tải lên không khớp ({} / {})", parts.len(), tokens.len())));
+            }
+            for ((number, url), (offset, len)) in tokens.into_iter().zip(parts) {
+                let etag = upload::put(url, &o.body, offset, len, o.mime, progress).map_err(fail)?;
+                if etag.is_empty() {
+                    return Err(fail(format!("CDN không trả ETag cho phần {number}")));
+                }
+                etags.push((number as i32, etag));
+            }
+        } else {
+            let url = token["presign_url"].as_str().filter(|u| !u.is_empty()).ok_or_else(|| fail("máy chủ không cấp URL tải lên".into()))?;
+            upload::put(url, &o.body, 0, o.size, o.mime, progress).map_err(fail)?;
+        }
+
+        let mut w = Writer::new(0x3491eba9); // messages.sendMedia
+        w.i32(0);
+        self.write_input_peer(&mut w, &peer);
+        write_media(&mut w, o, file_id, &name, &token, &etags);
+        w.string(text).i64(random());
+        let res = self.call_retry(&w.0).map_err(at("gửi tin kèm tệp"))?;
+        Ok(self.emit_sent(conv, text, &res))
+    }
+
+    /// Đánh dấu đã đọc trên máy chủ tới tin mới nhất đã biết (app Lotus ở máy khác cũng về 0).
     fn read(&self, conv: &str) -> Result<Value, RpcError> {
         let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let top = self.cache.lock().unwrap().unread.get(conv).map(|u| u.top).unwrap_or(0);
         let mut w;
         if let Peer::Channel { id, hash, ty, board } = &peer {
             w = Writer::new(0xcc104937);
-            w.u32(INPUT_CHANNEL).i32(*id as i32).i64(*hash).i32(*ty).string(board).i32(0);
+            w.u32(INPUT_CHANNEL).i32(*id as i32).i64(*hash).i32(*ty).string(board).i32(top as i32);
         } else {
             w = Writer::new(0x0e306d3a);
             self.write_input_peer(&mut w, &peer);
-            w.i32(0);
+            w.i32(top as i32);
         }
-        self.call(&w.0)?;
+        let res = self.call(&w.0);
+        // Thành công hay không cũng hỏi lại: badge theo số thật của máy chủ.
+        let mut c = self.cache.lock().unwrap();
+        c.unread_dirty.insert(conv.to_string());
+        res?;
+        if let Some(u) = c.unread.get_mut(conv).filter(|u| u.top == top) {
+            u.count = 0;
+            u.read_max = top;
+        }
+        // Có tin mới tới trong lúc gửi yêu cầu → vẫn còn chưa đọc, không báo 0.
+        let left = c.unread.get(conv).map(|u| u.count).unwrap_or(0);
+        drop(c);
+        self.broadcast_unread(&[(conv.to_string(), left)]);
         Ok(json!({ "ok": true }))
     }
 
@@ -2124,8 +2580,14 @@ impl Lotus {
             }
             ("POST", ["session", _, "send"]) => {
                 let text = s(&req.body, "message");
+                if let Some(items) = req.body["attachments"].as_array().filter(|a| !a.is_empty()) {
+                    return match self.send_attachments(s(&req.body, "threadId"), text.trim(), items, s(&req.body, "uploadId")) {
+                        Ok(v) => respond(&stream, "200 OK", &v),
+                        Err(e) => fail(e),
+                    };
+                }
                 if text.trim().is_empty() {
-                    return respond(&stream, "501 Not Implemented", &json!({ "error": "Locord chưa gửi được file/ảnh lên Lotus." }));
+                    return respond(&stream, "400 Bad Request", &json!({ "error": "Tin nhắn rỗng." }));
                 }
                 let reply = i64v(&req.body["quote"]["msgId"]);
                 match self.send_text(s(&req.body, "threadId"), text, reply) {
@@ -2360,6 +2822,83 @@ fn mentions_json(text: &str, entities: &Value) -> Vec<Value> {
     }
     out.sort_by_key(|m| m["pos"].as_i64());
     out
+}
+
+/// Link gắn vào chữ (messageEntityTextUrl) và tên miền không có http:// (messageEntityUrl) →
+/// [{text, url, nth}] theo thứ tự trong tin. GUI tìm lại vị trí bằng "lần xuất hiện thứ `nth` (từ 0) của
+/// `text`" nên không lệ thuộc việc nó cắt khoảng trắng đầu / cuối tin.
+fn links_json(text: &str, entities: &Value) -> Vec<Value> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut out: Vec<(usize, Value)> = Vec::new();
+    for e in entities.as_array().into_iter().flatten() {
+        let kind = e["_"].as_str().unwrap_or("");
+        if kind != "messageEntityTextUrl" && kind != "messageEntityUrl" {
+            continue;
+        }
+        let (Some(pos), Some(len)) = (e["offset"].as_u64(), e["length"].as_u64()) else { continue };
+        let (pos, end) = (pos as usize, pos as usize + len as usize);
+        if end > units.len() {
+            continue;
+        }
+        let part = String::from_utf16_lossy(&units[pos..end]);
+        let label = part.trim();
+        let raw = if kind == "messageEntityTextUrl" { e["url"].as_str().unwrap_or("").trim() } else { label };
+        let Some(url) = web_url(raw).filter(|_| !label.is_empty()) else { continue };
+        let before = String::from_utf16_lossy(&units[..pos]);
+        let start = before.len() + (part.len() - part.trim_start().len());
+        // Đếm cả các lần chồng nhau, đúng cách GUI dò (tiến từng ký tự).
+        let nth = text.char_indices().take_while(|(i, _)| *i < start).filter(|(i, _)| text[*i..].starts_with(label)).count();
+        out.push((start, json!({ "text": label, "url": url, "nth": nth })));
+    }
+    out.sort_by_key(|l| l.0);
+    out.into_iter().map(|l| l.1).collect()
+}
+
+/// Chỉ nhận link web / mail (link do người khác gửi: không để mở file:// hay scheme lạ). Thiếu scheme → https.
+fn web_url(raw: &str) -> Option<String> {
+    let low = raw.to_lowercase();
+    if ["http://", "https://", "mailto:"].iter().any(|p| low.starts_with(p)) {
+        return Some(raw.to_string());
+    }
+    let host = raw.split(['/', '?', '#']).next().unwrap_or("");
+    let port_ok = host.split_once(':').is_none_or(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    (host.contains('.') && port_ok && !raw.contains(char::is_whitespace)).then(|| format!("https://{raw}"))
+}
+
+/// Ghi InputMedia của tệp đã tải lên. Trường nào điền gì: theo ApiWrap::sendUploadedPhoto /
+/// sendUploadedDocument của client chính thức (access_hash = 1, caption để rỗng — chữ nằm ở `message`).
+fn write_media(w: &mut Writer, o: &Outgoing, file_id: i64, name: &str, token: &Value, etags: &[(i32, String)]) {
+    let bucket = token["bucket_name"].as_str().unwrap_or("");
+    let auth_id = i64v(&token["auth_id"]);
+    if let (Media::Photo { w: pw, h: ph }, upload::Body::Bytes(bytes)) = (&o.media, &o.body) {
+        use md5::Digest;
+        let md5 = hex(&md5::Md5::digest(bytes));
+        w.u32(0xdb555d99).i32(0); // inputMediaPhotoCdn
+        w.u32(0x3bb3b94a).i64(file_id).i64(1).string(&md5); // inputPhoto
+        w.string("").string(bucket).string(name).i64(auth_id).i32(*pw).i32(*ph);
+        return;
+    }
+    w.u32(0x55d37f6c).i32(0); // inputMediaUploadDocumentCDN, không kèm ảnh thu nhỏ
+    w.u32(0x1abfb575).i64(file_id).i64(1).string(""); // inputDocument
+    w.string("").string(bucket).string(name).i64(auth_id);
+    w.string(token["key"].as_str().unwrap_or("")).string(token["upload_id"].as_str().unwrap_or(""));
+    w.u32(VECTOR).i32(etags.len() as i32);
+    for (number, etag) in etags {
+        w.u32(0x8201a0d3).i32(*number).string(etag); // completedPart
+    }
+    let size = match o.media {
+        Media::Gif { w, h } | Media::ImageFile { w, h } | Media::Photo { w, h } => Some((w, h)),
+        Media::File => None,
+    };
+    let gif = matches!(o.media, Media::Gif { .. });
+    w.u32(VECTOR).i32(1 + size.is_some() as i32 + gif as i32);
+    w.u32(0x15590068).string(&o.name); // documentAttributeFilename (tên gốc, có dấu)
+    if let Some((iw, ih)) = size {
+        w.u32(0x6c37c15c).i32(iw).i32(ih); // documentAttributeImageSize
+    }
+    if gif {
+        w.u32(0x11b58939); // documentAttributeAnimated
+    }
 }
 
 /// Chẩn đoán: `LOTUS_DUMP_RAW=<file>` → ghi thêm (append) JSON thô máy chủ trả về để đối chiếu định dạng.

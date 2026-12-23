@@ -70,6 +70,9 @@ fn reminder_body(full_title: &str) -> String {
 const HEADER_LINE: f32 = 20.0;
 /// Đẩy chữ giờ (nhỏ hơn) xuống chút để chân chữ ngang chân chữ tên.
 const HEADER_TIME_NUDGE: f32 = 2.0;
+/// Danh sách tin hẹp hơn mức này → thanh action gọn (❤️ 👍 ↩ ⋯).
+pub(super) const COMPACT_BAR_W: f32 = 560.;
+
 impl MessageView {
     // ---- header ----------------------------------------------------------------------------
 
@@ -1239,15 +1242,18 @@ impl MessageView {
                     cx.notify();
                 }
             }));
+        // Khung chat hẹp (vd chia đôi màn hình): chỉ ❤️ 👍 + trả lời + ⋯ — các cảm xúc còn lại nằm trong menu ⋯.
+        let compact = self.list_w > 0. && self.list_w < COMPACT_BAR_W;
+        let quick = if compact { &QUICK_REACTIONS[..2] } else { &QUICK_REACTIONS[..] };
         // Reaction nhanh — bấm để gửi cảm xúc (6 cảm xúc chuẩn của Zalo).
-        for (ix, emoji) in QUICK_REACTIONS.iter().enumerate() {
+        for (ix, emoji) in quick.iter().enumerate() {
             bar = bar.child(
                 button(("act-react", key * 8 + ix).into(), "Bày tỏ cảm xúc")
                     .child(self::emoji(emoji, 20.0))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_reaction(uid, emoji, cx))),
             );
         }
-        bar.child(
+        bar.when(!compact, |bar| bar.child(
             button(("act-more-emoji", key).into(), "Thêm biểu cảm")
                 .child(icons::icon("smiley", 18.0, theme::TEXT_MUTED))
                 .on_mouse_down(
@@ -1257,7 +1263,7 @@ impl MessageView {
                         this.open_menu(uid, MenuKind::Emoji, event.position, cx)
                     }),
                 ),
-        )
+        ))
         .child(
             button(("act-reply", key).into(), "Trả lời")
                 .child(icons::icon("reply", 18.0, theme::TEXT_MUTED))
@@ -1485,9 +1491,14 @@ impl MessageView {
                 .into_any_element();
         }
         let mentions = self.mention_ranges(&row.msg, text);
-        // Không có mention (range theo vị trí gốc) → thay mã biểu cảm đứng riêng bằng emoji.
+        // Link gắn vào chữ (Lotus): chữ hiển thị khác URL. Ưu tiên hơn URL tự dò trong chữ.
+        let anchors: Vec<(Range<usize>, String)> = anchor_ranges(text, &row.msg.links)
+            .into_iter()
+            .filter(|(r, _)| !mentions.iter().any(|(m, _)| m.start < r.end && r.start < m.end))
+            .collect();
+        // Không có mention / link (range theo vị trí gốc) → thay mã biểu cảm đứng riêng bằng emoji.
         let replaced;
-        let text = if mentions.is_empty() {
+        let text = if mentions.is_empty() && anchors.is_empty() {
             replaced = crate::bridge::content::replace_emoticons(text);
             replaced.as_str()
         } else {
@@ -1495,14 +1506,18 @@ impl MessageView {
         };
         let base = div().max_w_full().text_size(px(15.)).text_color(rgb(theme::TEXT));
         // Link http(s) trong chữ → tô màu link, bấm mở trình duyệt (và đưa cửa sổ trình duyệt lên trước).
-        let links: Vec<Range<usize>> =
-            url_ranges(text).into_iter().filter(|r| !mentions.iter().any(|(m, _)| m.start < r.end && r.start < m.end)).collect();
+        let mut links: Vec<(Range<usize>, String)> = url_ranges(text)
+            .into_iter()
+            .filter(|r| !mentions.iter().chain(&anchors).any(|(m, _)| m.start < r.end && r.start < m.end))
+            .map(|r| (r.clone(), text[r].to_string()))
+            .collect();
+        links.extend(anchors);
         // Emoji trong câu: chữ ở đó trong suốt + vẽ ảnh Twemoji đè lên (bỏ emoji nằm trong mention/link).
         let emoji_list: Vec<(Range<usize>, std::sync::Arc<gpui::Image>)> = super::emoji::emoji_ranges(text)
             .into_iter()
             .filter(|(r, _)| {
                 !mentions.iter().any(|(m, _)| m.start < r.end && r.start < m.end)
-                    && !links.iter().any(|l| l.start < r.end && r.start < l.end)
+                    && !links.iter().any(|(l, _)| l.start < r.end && r.start < l.end)
             })
             .collect();
         let chip = HighlightStyle {
@@ -1525,7 +1540,7 @@ impl MessageView {
             Url(String),
         }
         let mut targets: Vec<(Range<usize>, Target)> = mentions.into_iter().map(|(r, uid)| (r, Target::Profile(uid))).collect();
-        targets.extend(links.into_iter().map(|r| (r.clone(), Target::Url(text[r].to_string()))));
+        targets.extend(links.into_iter().map(|(r, url)| (r, Target::Url(url))));
         targets.sort_by_key(|(r, _)| r.start);
         let mut highlights: Vec<_> = targets
             .iter()
@@ -1809,7 +1824,11 @@ impl MessageView {
                                     .child(SharedString::from(item.description.trim().to_string())),
                             );
                         }
-                        card = card.child(block);
+                        // Bấm khối chính → mở bài viết/trang của OA (bài không có hàng con thì đây là lối mở duy nhất).
+                        let url = item.url.clone();
+                        card = card.child(block.id(("oa-head", key * 16 + ix)).when(url.starts_with("http"), |d| {
+                            d.cursor_pointer().on_click(move |_, _, cx| super::focus::open_url(&url, cx))
+                        }));
                         header_done = true;
                     } else {
                         let url = item.url.clone();
@@ -2940,6 +2959,19 @@ impl Render for ReactionTooltip {
     }
 }
 
+/// Vị trí các link gắn vào chữ: lần xuất hiện thứ `nth` của đoạn chữ trong tin. Bỏ link chồng lên link trước.
+fn anchor_ranges(text: &str, links: &[(String, String, usize)]) -> Vec<(Range<usize>, String)> {
+    let mut out: Vec<(Range<usize>, String)> = Vec::new();
+    for (label, url, nth) in links {
+        let Some((start, _)) = text.char_indices().filter(|(i, _)| text[*i..].starts_with(label.as_str())).nth(*nth) else { continue };
+        let r = start..start + label.len();
+        if !out.iter().any(|(o, _)| o.start < r.end && r.start < o.end) {
+            out.push((r, url.clone()));
+        }
+    }
+    out
+}
+
 /// Các đoạn `http://` / `https://` trong chữ (byte range), bỏ dấu câu dính cuối (".,;:!?)…").
 fn url_ranges(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
@@ -2974,5 +3006,15 @@ mod url_tests {
         let r = super::url_ranges(t);
         assert_eq!(r.iter().map(|r| &t[r.clone()]).collect::<Vec<_>>(), vec!["https://a.vn/x?y=1", "http://b.com"]);
         assert!(super::url_ranges("không có link").is_empty());
+    }
+
+    #[test]
+    fn finds_anchored_links() {
+        let t = "xem đây, rồi đây nhé";
+        let l = |s: &str, u: &str, n| (s.to_string(), u.to_string(), n);
+        let r = super::anchor_ranges(t, &[l("đây", "https://a.vn", 1), l("rồi đây", "https://b.vn", 0), l("đây", "https://c.vn", 5)]);
+        assert_eq!(r.len(), 1);
+        assert_eq!((&t[r[0].0.clone()], r[0].1.as_str()), ("đây", "https://a.vn"));
+        assert_eq!(r[0].0.start, t.rfind("đây").unwrap());
     }
 }

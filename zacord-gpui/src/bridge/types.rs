@@ -151,6 +151,8 @@ pub struct Message {
     /// Tag người do server chỉ rõ (Lotus `mentions[]`: {uid, text}) — (đoạn tên trong tin, uid), theo
     /// thứ tự xuất hiện. Rỗng → GUI tự dò "@Tên" theo danh sách thành viên (Zalo).
     pub mentions: Vec<(String, String)>,
+    /// Link gắn vào chữ (Lotus `links[]`: {text, url, nth}) — (chữ, url, lần xuất hiện thứ mấy trong tin, từ 0).
+    pub links: Vec<(String, String, usize)>,
 }
 
 impl Message {
@@ -197,6 +199,11 @@ impl Message {
                 .iter()
                 .map(|m| (jstr(m, "text"), jstr(m, "uid")))
                 .filter(|(t, u)| !t.is_empty() && !u.is_empty())
+                .collect(),
+            links: jarr(o, "links")
+                .iter()
+                .map(|l| (jstr(l, "text"), jstr(l, "url"), jnum(l, "nth").max(0) as usize))
+                .filter(|(t, u, _)| !t.is_empty() && !u.is_empty())
                 .collect(),
         }
     }

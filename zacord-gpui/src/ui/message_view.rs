@@ -262,6 +262,8 @@ pub struct MessageView {
     pub(super) my_ids: HashSet<String>,
     /// Tin (uid) đang được trỏ chuột.
     pub(super) row_hover: Option<u64>,
+    /// Bề ngang danh sách tin ở frame trước (thanh action gọn khi hẹp).
+    pub(super) list_w: f32,
     pub(super) flash_gen: usize, // tăng mỗi lần nháy → hiệu ứng chạy lại kể cả khi nhảy tới cùng một tin
     /// Hiệu ứng cảm xúc mới: row uid → (lượt, các mã cảm xúc vừa TĂNG). Chip tương ứng nảy lên + emoji
     /// bay lên mờ dần (xem `REACTION_FX_MS` ở message_render); tự gỡ khi hết hiệu ứng.
@@ -414,6 +416,7 @@ impl MessageView {
             bar_hover: None,
             my_ids: HashSet::new(),
             row_hover: None,
+            list_w: 0.,
             flash_gen: 0,
             reaction_fx: HashMap::new(),
             reaction_fx_gen: 0,
@@ -2632,6 +2635,15 @@ impl MessageView {
 
 impl Render for MessageView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Đọc NGOÀI lúc list layout (viewport_bounds mượn state của list) — giá trị của frame trước.
+        let w = f32::from(self.list_state.viewport_bounds().size.width);
+        if w > 0. && (w - self.list_w).abs() > 0.5 {
+            let was = self.list_w > 0. && self.list_w < super::message_render::COMPACT_BAR_W;
+            self.list_w = w;
+            if was != (w < super::message_render::COMPACT_BAR_W) {
+                cx.notify();
+            }
+        }
         let messages = list(self.list_state.clone(), cx.processor(|this, ix: usize, _window, cx| this.render_item(ix, cx)))
             .size_full();
         self.render_chat(messages, cx)

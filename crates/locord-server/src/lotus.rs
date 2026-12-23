@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod crypto;
 pub mod mtproto;
 pub mod tl;
+pub mod upload;
 
 /// `api_id` — hằng 0x0536f433 ghi vào initConnection (Lotus.exe 0x11cc9dc).
 pub const API_ID: i32 = 87_487_539;

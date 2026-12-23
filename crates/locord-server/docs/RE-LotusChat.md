@@ -265,3 +265,35 @@ rồi coi là một ký tự UTF-16. Không có hàm xử lý kết quả. `Comp
   với `link_cdn` https (`cdn-traffic-chat.lotus.vn`, 302 → JPEG 1024×1024). Locord dùng thẳng URL đó.
   Kiểu cũ `userProfilePhoto`/`chatPhoto` (FileLocation, phải tải qua `upload.getFile`) chưa hỗ trợ → GUI hiện chữ cái.
 - `messages.getDialogs` gọi dồn dập bị `420 FLOOD_WAIT_5` → locord-server trả lại kết quả lần trước.
+
+## 10. Gửi ảnh / tệp (2026-12-23)
+
+Nguồn: disassembly `Storage::Uploader::*` và `ApiWrap::sendUploaded{Photo,Document}` trong bản Linux 3.9.8
+(còn symbol động). Cài ở `locord-server/src/lotus/upload.rs` + `bridge.rs` (`send_media`).
+
+- **Phiên riêng**: `upload.*` phải là lệnh ĐẦU TIÊN của một phiên MTProto mới (cùng auth key). Gọi trên
+  phiên chính luôn bị `501 OTHER`, kể cả khi tham số đúng. Bọc `invokeWithoutUpdates` thì bị
+  `METHOD_NOT_FOUND`. Một phiên phụ dùng được cho nhiều tệp. `messages.sendMedia` vẫn đi ở phiên chính.
+  Đã kiểm chứng với máy chủ thật (ảnh, GIF, tệp nhỏ, tệp 6 MB nhiều phần; tải về khớp nội dung).
+- **≤ 5 MB** (`0x500000`, `Uploader::sendNext`): `upload.startUploadFile#b304a510 file_id file_name file_size
+  content_type` → `upload.tokenCdn {presign_url, bucket_name, auth_id}` → HTTP **PUT** nội dung lên
+  `presign_url` kèm `Content-Type`.
+- **> 5 MB**: `upload.startUploadFileMultiPart#12728882` → `upload.tokenMultiPart {tokens[{part_number,
+  presign_url}], key, upload_id…}` → PUT từng phần (cỡ phần lấy từ serverConfig), giữ nguyên văn header
+  `Etag` của mỗi phần cho `completedPart`.
+- **Ảnh**: luôn khai `image/jpeg`; `inputMediaPhotoCdn` với `inputPhoto{id = file_id, access_hash = 1,
+  file_reference = md5}`, `caption` rỗng (chữ nằm ở `message` của `messages.sendMedia`).
+- **Tệp**: `inputMediaUploadDocumentCDN` với `inputDocument{id = file_id, access_hash = 1, ""}`; tệp nhỏ để
+  `key` / `upload_id` / `completed_parts` rỗng.
+- Chưa làm: gộp album (`messages.uploadMedia` + `sendMultiMedia`), ảnh thu nhỏ và thời lượng cho video.
+
+## 11. Số chưa đọc (2026-12-23)
+
+Máy chủ là nguồn duy nhất; GUI không tự cộng cho Lotus, chỉ hiện số trong SSE `unread {items:[{convId, unread}]}`.
+
+- Nạp danh sách: `dialog.unread_count` (`unread_mark` → tính là 1).
+- Đọc ở máy khác: `updateReadHistoryInbox` / `updateReadChannelInbox` (và biến thể Alias, WaitingGroup) mang
+  `still_unread_count`.
+- Tin mới: cộng tạm, sau ≤ 1,5 giây hỏi lại bằng `messages.getPeerDialogs#e470bcfd`.
+- Mỗi phút: đối chiếu lại trang đầu `getDialogs` + hội thoại ghim + hội thoại còn chưa đọc.
+- Đánh dấu đã đọc gửi `max_id` = id tin mới nhất (trước đây gửi 0).

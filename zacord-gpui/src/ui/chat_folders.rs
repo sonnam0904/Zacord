@@ -43,7 +43,7 @@ const OLD_STRANGER_COLOR: usize = 4;
 const STRANGER_FOLDER_ID: &str = "default-non_contacts";
 /// Icon chọn được cho thư mục.
 pub const ICONS: &[&str] = &[
-    "folder", "bubble", "person", "members", "star", "heart", "briefcase", "home", "book", "school", "gamepad", "music",
+    "folder", "hash", "bubble", "person", "members", "star", "heart", "briefcase", "home", "book", "school", "gamepad", "music",
     "bell", "megaphone", "wallet", "gift", "bookmark", "phone", "image", "at", "pin", "clock", "gear", "sticker",
 ];
 
@@ -170,7 +170,7 @@ impl ChatFolder {
 }
 
 /// Thư mục tạo sẵn cho người dùng mới: (tên, icon, màu, loại hội thoại). Xoá / sửa như thư mục thường.
-const DEFAULTS: &[(&str, &str, usize, &str)] = &[("Nhóm", "folder", 3, "groups"), ("Người lạ", "person", GREY_IX, "non_contacts")];
+const DEFAULTS: &[(&str, &str, usize, &str)] = &[("Nhóm", "hash", 3, "groups"), ("Người lạ", "person", GREY_IX, "non_contacts")];
 
 /// Thêm cho Lotus Chat: thư mục ứng với tab "Convo" và "Mặc kệ" của app Lotus.
 const LOTUS_DEFAULTS: &[(&str, &str, usize, &str)] = &[("Mặc kệ", "bell", GREY_IX, "ignored"), ("Convo", "bubble", 2, "convo")];
@@ -178,6 +178,18 @@ const LOTUS_DEFAULTS: &[(&str, &str, usize, &str)] = &[("Mặc kệ", "bell", GR
 const KEY_LOTUS_TABS: &str = "chatFoldersLotusTabs";
 /// Cờ: đã bỏ thư mục "Người lạ" mặc định khỏi cấu hình Lotus.
 const KEY_LOTUS_NO_STRANGER: &str = "chatFoldersLotusNoStranger";
+/// Cờ (theo kênh): đã đổi icon mặc định của thư mục "Nhóm" sang "#".
+const KEY_GROUP_HASH: &str = "chatFoldersGroupHash";
+
+/// Thư mục chỉ gồm loại Nhóm còn icon mặc định cũ → "#". Icon người dùng tự chọn thì giữ. Trả true nếu có đổi.
+fn use_hash_icon(folders: &mut [ChatFolder]) -> bool {
+    let mut changed = false;
+    for f in folders.iter_mut().filter(|f| f.icon == "folder" && f.is_only_type("groups")) {
+        f.icon = "hash".into();
+        changed = true;
+    }
+    changed
+}
 
 fn defaults(kind: AccountKind) -> Vec<ChatFolder> {
     let lotus = if kind == AccountKind::Lotus { LOTUS_DEFAULTS } else { &[] };
@@ -218,6 +230,13 @@ pub fn load(kind: AccountKind) -> Vec<ChatFolder> {
                 }
                 settings::set(KEY_GREY_MIGRATED, Value::Bool(true));
             }
+            // Đổi MỘT LẦN; sau đó người dùng chọn lại icon nào thì giữ icon đó.
+            if !settings::get_bool(&kind.setting_key(KEY_GROUP_HASH), false) {
+                if use_hash_icon(&mut folders) {
+                    save(kind, &folders);
+                }
+                settings::set(&kind.setting_key(KEY_GROUP_HASH), Value::Bool(true));
+            }
             // Lotus: thư mục "Người lạ" mặc định (chưa sửa) luôn rỗng → bỏ MỘT LẦN, "Mặc kệ" thế chỗ.
             if kind == AccountKind::Lotus && !settings::get_bool(&kind.setting_key(KEY_LOTUS_NO_STRANGER), false) {
                 let before = folders.len();
@@ -250,6 +269,7 @@ pub fn load(kind: AccountKind) -> Vec<ChatFolder> {
             let folders = defaults(kind);
             save(kind, &folders);
             settings::set(&kind.setting_key(KEY_LOTUS_TABS), Value::Bool(true));
+            settings::set(&kind.setting_key(KEY_GROUP_HASH), Value::Bool(true));
             folders
         }
     }
@@ -700,6 +720,20 @@ mod tests {
         assert!(d.iter().all(|f| f.is_valid()));
         let l = defaults(AccountKind::Lotus);
         assert_eq!(l.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Nhóm", "Mặc kệ", "Convo"]);
+    }
+
+    #[test]
+    fn group_folder_gets_hash_icon() {
+        let folder = |icon: &str, types: &[&str]| ChatFolder {
+            icon: icon.into(),
+            types: types.iter().map(|t| t.to_string()).collect(),
+            ..ChatFolder::new_empty()
+        };
+        let mut f = [folder("folder", &["groups"]), folder("star", &["groups"]), folder("folder", &["groups", "oa"])];
+        assert!(use_hash_icon(&mut f));
+        assert_eq!(f.iter().map(|f| f.icon.as_str()).collect::<Vec<_>>(), ["hash", "star", "folder"]);
+        assert!(!use_hash_icon(&mut f));
+        assert_eq!(ChatFolder::from_json(&f[0].to_json()).unwrap().icon, "hash");
     }
 
     #[test]

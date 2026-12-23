@@ -649,8 +649,8 @@ impl MainWindow {
         // Ô tìm gộp mọi kênh: kết quả của kênh khác → chuyển sang tài khoản đó trước. Tra cứu SĐT / link
         // zalo.me chỉ có ở Zalo.
         match event {
-            GlobalSearchEvent::OpenConv { kind, .. } => self.activate_pane(*kind, cx),
-            GlobalSearchEvent::OpenUser { .. } | GlobalSearchEvent::ShowProfile { .. } => {
+            GlobalSearchEvent::OpenConv { kind, .. } | GlobalSearchEvent::OpenUser { kind, .. } => self.activate_pane(*kind, cx),
+            GlobalSearchEvent::ShowProfile { .. } => {
                 self.activate_pane(AccountKind::Zalo, cx)
             }
             GlobalSearchEvent::Jump(_) => {}
@@ -663,8 +663,8 @@ impl MainWindow {
                 });
             }
             GlobalSearchEvent::Jump(src) => self.on_app_event(None, &AppEvent::JumpToMessage(src.clone()), cx),
-            // Tài khoản tìm qua SĐT / link zalo.me: đã có hội thoại thì mở nó, chưa thì mở chat mới.
-            GlobalSearchEvent::OpenUser { uid, name, avatar, is_oa } => {
+            // Người trong danh bạ, hoặc tài khoản tìm qua SĐT / link zalo.me: đã có hội thoại thì mở nó, chưa thì mở chat mới.
+            GlobalSearchEvent::OpenUser { uid, name, avatar, is_oa, .. } => {
                 if !self.conv_list.update(cx, |list, cx| list.open_by_id(uid, cx)) {
                     self.close_all_modals(cx);
                     let title = if name.is_empty() { uid.clone() } else { name.clone() };
@@ -1187,6 +1187,7 @@ impl MainWindow {
             ServerEvent::Reaction { msg_id, cli_msg_id, reactions, .. } => {
                 self.chat.update(cx, |chat, cx| chat.apply_reactions(&msg_id, &cli_msg_id, reactions, cx));
             }
+            ServerEvent::Unread(items) => self.conv_list.update(cx, |list, cx| list.apply_unread(&items, cx)),
             // Ghim/bỏ ghim ở thiết bị khác → đồng-bộ-lại ngay (không chờ poll 45s).
             ServerEvent::PinChanged => self.reconcile_pins(cx),
             // Kho bảo mật đổi (ở đây hoặc thiết bị khác) → nạp lại danh sách ẩn.
@@ -1226,8 +1227,8 @@ impl MainWindow {
         let is_open = m.conv_id == self.chat.read(cx).current_thread();
         self.chat.update(cx, |chat, cx| chat.append_if_current(&m, cx));
         // chỉ tăng badge khi KHÔNG đang mở; sự kiện vào/rời nhóm (Zalo group.event, Lotus service) không
-        // tính là chưa đọc.
-        let counts_unread = !is_open && m.r#type != "group.event" && !(m.lotus && m.r#type == "service");
+        // tính là chưa đọc. Lotus: không tự cộng — số chưa đọc do máy chủ báo (ServerEvent::Unread).
+        let counts_unread = !is_open && !m.lotus && m.r#type != "group.event";
         self.conv_list.update(cx, |list, cx| list.bump_conversation(&m, counts_unread, cx));
         self.inbox.update(cx, |n, cx| n.on_message(&m, is_open, cx));
         if is_open {

@@ -43,6 +43,8 @@ const ICONS: &[(&str, &str)] = &[
     ("cloud-done", r#"<path fill-rule="evenodd" d="M6.5 19.5a4.5 4.5 0 0 1-.9-8.9 6.5 6.5 0 0 1 12.6-1.6A5.3 5.3 0 0 1 17.7 19.5zM10.4 17.1l-3.2-3.2 1.4-1.4 1.8 1.8 4.8-4.8 1.4 1.4z"/>"#),
     // Icon thư mục hội thoại (ui::chat_folders).
     ("folder", r#"<path d="M3 6a2 2 0 0 1 2-2h4.6l2 2.4H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#),
+    // "#" — nhóm (cùng ký hiệu với tiêu đề khung chat nhóm).
+    ("hash", r#"<g fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round"><path d="M10 3.5 L7.5 20.5"/><path d="M16.5 3.5 L14 20.5"/><path d="M4.5 8.8 L20.5 8.8"/><path d="M3.5 15.2 L19.5 15.2"/></g>"#),
     ("briefcase", r#"<path d="M9 3h6a2 2 0 0 1 2 2v1h3a2 2 0 0 1 2 2v4H2V8a2 2 0 0 1 2-2h3V5a2 2 0 0 1 2-2zm0 2v1h6V5z"/><path d="M2 13.5h8V15h4v-1.5h8V19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/>"#),
     ("heart", r#"<path d="M12 21l-1.4-1.3C5.4 15 2 11.9 2 8.1 2 5 4.4 2.6 7.5 2.6c1.7 0 3.4.8 4.5 2.1 1.1-1.3 2.8-2.1 4.5-2.1C19.6 2.6 22 5 22 8.1c0 3.8-3.4 6.9-8.6 11.6z"/>"#),
     ("home", r#"<path d="M12 3l9.5 8.5H18.5V21H14v-6h-4v6H5.5v-9.5H2.5z"/>"#),

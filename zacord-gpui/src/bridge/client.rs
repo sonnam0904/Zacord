@@ -63,6 +63,8 @@ pub enum ServerEvent {
     Directory(Value),
     /// Cảm xúc của một tin đổi (ai đó bày tỏ / gỡ) — `reactions` là bộ ĐÃ GỘP mới nhất.
     Reaction { conv_id: String, msg_id: String, cli_msg_id: String, reactions: Vec<Reaction> },
+    /// Số tin chưa đọc theo máy chủ (Lotus Chat): [(conv_id, số)] — thay hẳn số đang hiện.
+    Unread(Vec<(String, i64)>),
     /// Ghim/bỏ ghim hội thoại thay đổi ở thiết bị khác.
     PinChanged,
     /// Kho bảo mật đổi (đặt/đổi/xoá mã, ẩn/bỏ ẩn hội thoại) — có thể từ thiết bị khác (Lotus Chat).
@@ -1363,6 +1365,9 @@ impl ZcaClient {
                             cli_msg_id: jstr(data, "cliMsgId"),
                             reactions: Reaction::list(data),
                         }),
+                        "unread" => Some(ServerEvent::Unread(
+                            jarr(data, "items").iter().map(|i| (jstr(i, "convId"), super::types::jnum(i, "unread"))).collect(),
+                        )),
                         "pin_changed" => Some(ServerEvent::PinChanged),
                         "secure_folder_changed" => Some(ServerEvent::SecureFolderChanged),
                         "friendship" => Some(ServerEvent::Friendship {

@@ -497,11 +497,12 @@ impl ConversationList {
         self.folders
             .iter()
             .filter(|f| self.active_folder.as_deref() != Some(f.id.as_str()))
-            // Trùng nhãn đã vẽ sẵn ("Người lạ" / "OA") → bỏ.
+            // Trùng nhãn đã vẽ sẵn ("Người lạ" / "OA" / dấu "#" của nhóm) → bỏ.
             .filter(|f| {
                 !(row.is_stranger && f.is_only_type("non_contacts"))
                     && !(row.is_oa && f.is_only_type("oa"))
                     && !(row.is_ignored && f.is_only_type("ignored"))
+                    && !(row.ty == ThreadType::Group && f.is_only_type("groups"))
             })
             .filter_map(|f| f.color_rgb().filter(|_| f.matches(&facts)).map(|c| (f.name.clone(), c)))
             .collect()
@@ -638,6 +639,21 @@ impl ConversationList {
         }
         self.resort();
         cx.notify();
+    }
+
+    /// Số chưa đọc do máy chủ báo (Lotus) → thay số đang hiện. Hội thoại đang mở luôn coi như đã đọc.
+    pub fn apply_unread(&mut self, items: &[(String, i64)], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for (id, n) in items {
+            let n = if self.selected.as_deref() == Some(id) { 0 } else { *n };
+            if let Some(row) = self.row_mut(id).filter(|r| r.unread != n) {
+                row.unread = n;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Xoá badge chưa đọc của một hội thoại (khi mở nó).
@@ -1670,6 +1686,17 @@ impl ConversationList {
                                     .flex()
                                     .items_center()
                                     .gap(px(5.))
+                                    // Nhóm: "#" trước tên, như tiêu đề khung chat nhóm.
+                                    .when(row.ty == ThreadType::Group, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(px(16.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .child("#"),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .min_w_0()
