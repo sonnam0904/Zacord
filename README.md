@@ -20,9 +20,9 @@
 
 ## Vì sao là Zacord?
 
-Bạn làm việc với khách hàng trên Zalo, với đồng nghiệp trên Lotus Chat, và phải mở hai ứng dụng, chuyển
-qua chuyển lại cả ngày. Bản Zalo cho máy tính lại chưa có trên Linux. **Zacord** gom cả hai vào một
-giao diện kiểu **Discord**: chạy native, mượt, kèm những công cụ giúp bạn quản lý tin nhắn, lịch hẹn và
+Bạn làm việc với khách hàng trên Zalo, với đồng nghiệp trên Lotus Chat, theo dõi các nhóm và kênh trên
+Telegram, và phải mở ba ứng dụng, chuyển qua chuyển lại cả ngày. Bản Zalo cho máy tính lại chưa có trên
+Linux. **Zacord** gom cả ba vào một giao diện kiểu **Discord**: chạy native, mượt, kèm những công cụ giúp bạn quản lý tin nhắn, lịch hẹn và
 tài liệu trong cùng một cửa sổ.
 
 - 👥 **Zalo + Lotus Chat + Telegram cùng lúc**: đăng nhập cả ba và chuyển tài khoản bằng một cú bấm. Bạn cũng
@@ -42,6 +42,8 @@ tài liệu trong cùng một cửa sổ.
 - Đăng nhập bằng **mã QR**: quét bằng app Zalo / Lotus Chat / Telegram trên điện thoại.
 - Tin nhắn **thời gian thực**: văn bản, ảnh, album, video, file, tin thoại, danh thiếp, link, vị trí, bình chọn, cuộc gọi.
 - **Trả lời, chuyển tiếp, thu hồi, thả cảm xúc**, @nhắc tên, sticker, GIF và emoji (bảng chọn kiểu Discord).
+- **Tin đã ghim** hiện trên thanh ở đầu hội thoại: bấm là nhảy thẳng tới tin đó, dù tin cũ cỡ nào. Có nhiều tin
+  ghim thì mở được cả danh sách.
 - **Hẹn giờ gửi tin**: soạn trước, Zacord tự gửi đúng giờ.
 - **Đồng bộ tin nhắn cũ từ điện thoại** (Zalo): kéo lịch sử trò chuyện về máy tính, kể cả trạng thái ghim.
 
@@ -57,10 +59,16 @@ tài liệu trong cùng một cửa sổ.
 - Mỗi tài khoản giữ riêng ghim, thư mục, biệt danh, ghi chú và đánh dấu.
 - **Đăng xuất không mất dữ liệu**: đăng nhập lại là dùng tiếp như cũ.
 
-### ✈️ Telegram
+### ✈️ Telegram (mới từ bản 0.9.8)
+Dùng Telegram ngay trong Zacord, cạnh Zalo và Lotus Chat, không cần cài thêm ứng dụng Telegram trên máy tính.
+
 - Đăng nhập bằng **mã QR** (Telegram → Cài đặt → Thiết bị → Liên kết thiết bị), hỗ trợ **mật khẩu hai lớp**.
 - Chat riêng, nhóm, siêu nhóm và kênh: văn bản, ảnh, album, video, file, tin thoại, sticker, link, vị trí;
   **trả lời, thu hồi, thả cảm xúc**, @nhắc tên, gửi ảnh / file.
+- **Ảnh động**: tìm theo từ khoá, theo chủ đề gợi ý hoặc xem mục đang thịnh hành, bấm là gửi.
+- **Thư mục chat** đã tạo trên Telegram tự hiện ở cột trái của Zacord.
+- **Nhắc hẹn từ tin nhắn Telegram** được lưu vào **Lịch**. Đang đăng nhập Lotus Chat thì **Lota** cũng nhắc bạn,
+  kèm tên hội thoại Telegram.
 - Số chưa đọc, ghim và **tắt thông báo** đồng bộ hai chiều với app Telegram. Hội thoại trong *Lưu trữ* tính như tắt âm.
 - Ảnh / video / file tải trực tiếp từ máy chủ Telegram và được lưu đệm trên máy; video xem được ngay khi đang tải.
 
@@ -87,7 +95,7 @@ tài liệu trong cùng một cửa sổ.
 
 ### 📅 Lịch & nhắc hẹn
 - **Lịch tháng âm – dương**: ngày âm, can chi, ngày lễ Việt Nam.
-- Mọi **nhắc hẹn** của bạn (Zalo và Lotus, từ mọi hội thoại) hiện trên lịch, kể cả nhắc lặp hằng ngày / tuần / tháng.
+- Mọi **nhắc hẹn** của bạn (Zalo, Lotus và Telegram, từ mọi hội thoại) hiện trên lịch, kể cả nhắc lặp hằng ngày / tuần / tháng.
 - **Tạo cuộc hẹn ngay từ lịch**: chọn ngày, chọn hội thoại (của kênh nào cũng được), xong. Với Lotus, cuộc hẹn
   được tạo qua bot **Lota**.
 
@@ -101,8 +109,8 @@ tài liệu trong cùng một cửa sổ.
   Tính năng này bật sẵn; đổi thư mục trong Cài đặt → Lưu trữ ảnh / video.
 
 ### 🧰 Tiện ích tích hợp
-- **Ví QR**: lưu tài khoản ngân hàng, tạo mã QR chuyển khoản, gửi thông tin chuyển khoản cho bạn bè ở Zalo
-  hoặc Lotus trong một chạm.
+- **Ví QR**: lưu tài khoản ngân hàng, tạo mã QR chuyển khoản, gửi thông tin chuyển khoản cho bạn bè ở Zalo,
+  Lotus hoặc Telegram trong một chạm. Ví dùng được cả khi chưa đăng nhập kênh nào.
 - **Clipboard**: lịch sử copy, ghim mục hay dùng. Bấm `Ctrl+Shift+V` (Linux, phím tắt toàn hệ thống) để mở
   popup gọn ngay chỗ đang gõ, kể cả trong Zacord. Chọn một mục là dán luôn.
 - **Sao lưu / khôi phục** toàn bộ dữ liệu ra một file `.7z` có mật khẩu.
@@ -154,9 +162,10 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
 ┌──────┬──────────────────┬──────────────────────────────────┬──────────────┐
 │ Zalo │ Danh sách        │ Khung chat                       │ Thông tin    │
 │ Lotus│ hội thoại        │                                  │ hội thoại    │
-│──────│                  │                                  │ (ảnh, file,  │
-│ Thư  │ 🔍 Tìm kiếm       │  Tin nhắn …                      │  link, thành │
-│ mục  │ 📌 Đã ghim        │                                  │  viên…)      │
+│ Tele │                  │                                  │ (ảnh, file,  │
+│──────│                  │                                  │  link, thành │
+│ Thư  │ 🔍 Tìm kiếm       │  Tin nhắn …                      │  viên…)      │
+│ mục  │ 📌 Đã ghim        │                                  │              │
 │ Nhóm │ 💬 Tin nhắn       │                                  │              │
 │ Convo│    trực tiếp      │ ┌──────────────────────────────┐ │              │
 │  ＋  │                  │ │ Nhắn tin…   😀 GIF 🎁          │ │              │
@@ -191,7 +200,7 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
 
 | Muốn… | Làm thế này |
 |---|---|
-| Chuyển giữa Zalo và Lotus | Bấm avatar tài khoản trên cột trái, hoặc bật **chia đôi màn hình** |
+| Chuyển giữa Zalo, Lotus và Telegram | Bấm avatar tài khoản trên cột trái, hoặc bật **chia đôi màn hình** |
 | Xem hội thoại trong Kho bảo mật (Lotus) | Bấm **Kho bảo mật** dưới *Bạn bè* → nhập mã khoá 6 số của Lotus |
 | Ẩn một hội thoại vào Kho bảo mật | Chuột phải vào hội thoại → **Ẩn vào kho bảo mật** |
 | Sao chép link mời vào nhóm (Lotus) | Mở khung thông tin nhóm → **Sao chép link mời** (dưới mục *Thành viên*) |
