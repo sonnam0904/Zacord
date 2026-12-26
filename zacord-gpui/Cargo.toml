@@ -1,6 +1,6 @@
 [package]
 name = "zacord-gpui"
-version = "0.8.7"
+version = "0.9.8"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Zacord — Zalo client with a Discord-style UI (GPUI port of the Qt6 frontend)"
@@ -20,6 +20,8 @@ gpui = { git = "https://github.com/zed-industries/zed", rev = "14f37ed5024bbccff
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "14f37ed5024bbccff2200797d1d9bf69aee01d66", package = "gpui_platform" }
 unicode-segmentation = "1"
 serde_json = "1"
+# Khoá trong kho khoá của hệ điều hành → mã gửi kèm mọi request tới ba máy chủ nội bộ.
+zacord-keystore = { path = "../crates/zacord-keystore" }
 anyhow = "1"
 futures = "0.3"
 chrono = "0.4"

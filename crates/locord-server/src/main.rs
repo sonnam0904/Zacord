@@ -11,7 +11,7 @@ mod lotus;
 mod vault;
 
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Sender};
@@ -35,6 +35,8 @@ struct State {
     convs: Vec<Conv>,
     users: Vec<(String, String, String)>, // (uid, tên, sđt)
     pinned: HashSet<String>,
+    /// Tin ghim của từng hội thoại (msgId, ghim sau đứng trước). Chưa có mục → bộ ghim mẫu (xem `msg_pins`).
+    msg_pins: HashMap<String, Vec<String>>,
     vault: vault::Vault,
     /// Phiên mở kho bảo mật: (token, hết hạn lúc). Cấp bởi /secure-folder/unlock.
     vault_tokens: Vec<(String, i64)>,
@@ -64,6 +66,20 @@ impl State {
             "fromId": from, "type": "text", "content": text, "ts": ts,
             "name": self.user_name(from), "avatar": "", "reactions": [],
         })
+    }
+
+    /// msgId các tin đang ghim của hội thoại. Demo: mặc định coi tin thứ ba và tin cũ nhất là tin ghim.
+    fn msg_pins(&mut self, conv: &str) -> &mut Vec<String> {
+        if !self.msg_pins.contains_key(conv) {
+            let seed: Vec<String> = self
+                .convs
+                .iter()
+                .find(|c| c.id == conv)
+                .map(|c| [2, 0].iter().filter_map(|i| c.messages.get(*i)?["msgId"].as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            self.msg_pins.insert(conv.to_string(), seed);
+        }
+        self.msg_pins.get_mut(conv).unwrap()
     }
 
     fn push(&mut self, conv: &str, from: &str, text: &str, ts: i64) -> Option<Value> {
@@ -161,6 +177,25 @@ struct Request {
     query: Vec<(String, String)>,
     body: Value,
     vault_token: String,
+    /// Header `X-Zacord-Token` (mã của ứng dụng Zacord).
+    token: String,
+    /// Request do trình duyệt gửi từ một trang web (xem `is_foreign`) → từ chối.
+    foreign: bool,
+}
+
+/// Header cho thấy request đến từ một trang web chứ không phải từ Zacord: `Origin` / `Sec-Fetch-Site` chỉ trình duyệt mới
+/// gửi; `Host` khác máy này = tên miền lạ trỏ về 127.0.0.1 (DNS rebinding).
+fn is_foreign(name: &str, value: &str) -> bool {
+    let value = value.trim();
+    match name.trim().to_ascii_lowercase().as_str() {
+        "origin" => true,
+        "sec-fetch-site" => value != "none",
+        "host" => {
+            let host = value.rsplit_once(':').map_or(value, |(h, _)| h);
+            host != "127.0.0.1" && !host.eq_ignore_ascii_case("localhost")
+        }
+        _ => false,
+    }
 }
 
 fn pct_decode(s: &str) -> String {
@@ -196,13 +231,17 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
     let target = parts.next()?.to_string();
     let mut len = 0usize;
     let mut vault_token = String::new();
+    let (mut token, mut foreign) = (String::new(), false);
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h).ok()? == 0 || h.trim().is_empty() {
             break;
         }
         if let Some((k, v)) = h.split_once(':') {
-            if k.eq_ignore_ascii_case("content-length") {
+            foreign |= is_foreign(k, v);
+            if k.eq_ignore_ascii_case("x-zacord-token") {
+                token = v.trim().to_string();
+            } else if k.eq_ignore_ascii_case("content-length") {
                 len = v.trim().parse().unwrap_or(0);
             } else if k.eq_ignore_ascii_case("x-vault-token") {
                 vault_token = v.trim().to_string();
@@ -221,7 +260,7 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
             (pct_decode(k), pct_decode(v))
         })
         .collect();
-    Some(Request { method, path: path.to_string(), query, body, vault_token })
+    Some(Request { method, path: path.to_string(), query, body, vault_token, token, foreign })
 }
 
 fn respond(mut stream: &TcpStream, status: &str, body: &Value) {
@@ -348,6 +387,28 @@ fn route(stream: &TcpStream, state: &Shared, req: &Request, rest: &[&str], q: &d
                     .unwrap_or_default()
             };
             json!({ "total": msgs.len(), "messages": msgs })
+        }
+        ("GET", ["pinned-messages"]) => {
+            let tid = q("threadId");
+            let ids = st.msg_pins(&tid).clone();
+            let msgs: Vec<Value> = st
+                .convs
+                .iter()
+                .find(|c| c.id == tid && !st.vault.hidden.contains(&c.id))
+                .map(|c| ids.iter().filter_map(|id| c.messages.iter().find(|m| m["msgId"] == id.as_str()).cloned()).collect())
+                .unwrap_or_default();
+            json!({ "messages": msgs })
+        }
+        ("POST", ["pin-message"]) => {
+            let (tid, id) = (s(b, "threadId").to_string(), s(b, "msgId").to_string());
+            let pin = b["pin"].as_bool().unwrap_or(true);
+            let pins = st.msg_pins(&tid);
+            pins.retain(|x| *x != id);
+            if pin {
+                pins.insert(0, id);
+            }
+            st.broadcast("pinned_messages", &json!({ "convId": tid }));
+            json!({ "ok": true, "pinned": pin })
         }
         ("GET", ["info"]) => json!({ "data": { "profile": {
             "userId": ME, "displayName": "Bạn (demo)", "phoneNumber": "0900000000", "avatar": "" } } }),
@@ -628,13 +689,30 @@ fn main() {
     };
     if !args.iter().any(|a| a == "--demo") {
         eprintln!("locord-server (LOTUS) đang nghe http://127.0.0.1:{port} — máy chủ {}:{}", lotus::BUILT_IN_DCS[1].1, lotus::BUILT_IN_DCS[1].2);
+        // Khoá chính trong kho khoá của hệ điều hành: mã hoá tệp phiên + mã mà giao diện phải gửi kèm mọi request.
+        let api_token = match zacord_keystore::get() {
+            Ok(k) => k.api_token(),
+            Err(e) => {
+                eprintln!("locord-server: {e}");
+                std::process::exit(1);
+            }
+        };
         let bridge = lotus::bridge::Lotus::new();
         for stream in listener.incoming().flatten() {
             let bridge = bridge.clone();
+            let api_token = api_token.clone();
             std::thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
                 if let Some(req) = read_request(&stream) {
                     let _ = stream.set_read_timeout(None);
+                    let refuse = |status: &str| respond(&stream, status, &json!({ "error": "Chỉ ứng dụng Zacord được gọi máy chủ này." }));
+                    if req.foreign {
+                        return refuse("403 Forbidden");
+                    }
+                    // Mọi request trừ /healthz (dò máy chủ còn sống) phải mang mã của Zacord.
+                    if req.path.trim_matches('/') != "healthz" && !zacord_keystore::same_token(&req.token, &api_token) {
+                        return refuse("401 Unauthorized");
+                    }
                     // Chẩn đoán: LOTUS_REQ_LOG=1 → ghi mốc bắt đầu / thời gian xử lý từng request.
                     let log = std::env::var_os("LOTUS_REQ_LOG").is_some() && !req.path.ends_with("/events");
                     let (t0, what) = (now_ms(), format!("{} {}", req.method, req.path));

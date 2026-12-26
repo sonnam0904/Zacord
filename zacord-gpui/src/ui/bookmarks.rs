@@ -22,8 +22,8 @@ pub struct Bookmark {
     pub avatar: String,
     pub text: String,
     pub saved_at: i64,
-    /// Tin của tài khoản Lotus Chat (mỗi tài khoản chỉ thấy đánh dấu của mình).
-    pub lotus: bool,
+    /// Kênh chat của tin (mỗi tài khoản chỉ thấy đánh dấu của mình).
+    pub account: crate::bridge::AccountKind,
 }
 
 impl Bookmark {
@@ -47,7 +47,14 @@ impl Bookmark {
             avatar: s("avatar"),
             text: s("text"),
             saved_at: n("savedAt"),
-            lotus: v.get("lotus").and_then(Value::as_bool).unwrap_or(false),
+            // Bản lưu cũ chỉ có cờ `lotus` (true = Lotus Chat, false = Zalo).
+            account: crate::bridge::AccountKind::from_slug(&s("account")).unwrap_or(
+                if v.get("lotus").and_then(Value::as_bool).unwrap_or(false) {
+                    crate::bridge::AccountKind::Lotus
+                } else {
+                    crate::bridge::AccountKind::Zalo
+                },
+            ),
         })
     }
 
@@ -57,7 +64,9 @@ impl Bookmark {
             "type": if self.ty == ThreadType::Group { "group" } else { "user" },
             "msgId": self.msg_id, "cliMsgId": self.cli_msg_id, "ts": self.ts,
             "sender": self.sender, "senderId": self.sender_id, "avatar": self.avatar,
-            "text": self.text, "savedAt": self.saved_at, "lotus": self.lotus,
+            "text": self.text, "savedAt": self.saved_at, "account": self.account.slug(),
+            // Giữ cờ cũ để bản Zacord trước vẫn đọc được đánh dấu của Zalo / Lotus Chat.
+            "lotus": self.account == crate::bridge::AccountKind::Lotus,
         })
     }
 
@@ -73,17 +82,17 @@ impl Bookmark {
             avatar: m.sender_avatar.clone(),
             text: parse_content(m).summary(),
             saved_at: chrono::Local::now().timestamp_millis(),
-            lotus: m.lotus,
+            account: m.account,
         }
     }
 }
 
-/// Danh sách đánh dấu của một tài khoản (`lotus` = Lotus Chat, ngược lại Zalo), mới đánh dấu trước.
-pub fn list(lotus: bool) -> Vec<Bookmark> {
-    all().into_iter().filter(|b| b.lotus == lotus).collect()
+/// Danh sách đánh dấu của một tài khoản (kênh chat), mới đánh dấu trước.
+pub fn list(account: crate::bridge::AccountKind) -> Vec<Bookmark> {
+    all().into_iter().filter(|b| b.account == account).collect()
 }
 
-/// Mọi đánh dấu (cả hai tài khoản), mới đánh dấu trước.
+/// Mọi đánh dấu (mọi tài khoản), mới đánh dấu trước.
 fn all() -> Vec<Bookmark> {
     let mut out: Vec<Bookmark> = settings::get(KEY)
         .and_then(|v| v.as_array().cloned())

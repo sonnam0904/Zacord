@@ -4,8 +4,8 @@
 
 # Zacord
 
-**Zalo và Lotus Chat, theo cách của Discord.**<br>
-Ứng dụng chat cho máy tính: hai tài khoản trong một cửa sổ, giao diện quen thuộc, dữ liệu nằm trên máy của bạn.  
+**Zalo, Lotus Chat và Telegram, theo cách của Discord.**<br>
+Ứng dụng chat cho máy tính: ba kênh chat trong một cửa sổ, giao diện quen thuộc, dữ liệu nằm trên máy của bạn.  
 
 [**⬇ Tải bản mới nhất**](../../releases/latest) · [Tính năng](#-tính-năng) · [Cài đặt](#-cài-đặt) · [Hướng dẫn sử dụng](#-hướng-dẫn-sử-dụng) · [Câu hỏi thường gặp](#-câu-hỏi-thường-gặp)
 
@@ -25,12 +25,12 @@ qua chuyển lại cả ngày. Bản Zalo cho máy tính lại chưa có trên L
 giao diện kiểu **Discord**: chạy native, mượt, kèm những công cụ giúp bạn quản lý tin nhắn, lịch hẹn và
 tài liệu trong cùng một cửa sổ.
 
-- 👥 **Zalo + Lotus Chat cùng lúc**: đăng nhập cả hai và chuyển tài khoản bằng một cú bấm. Bạn cũng có thể
-  **chia đôi màn hình** để chat hai bên song song.
+- 👥 **Zalo + Lotus Chat + Telegram cùng lúc**: đăng nhập cả ba và chuyển tài khoản bằng một cú bấm. Bạn cũng
+  có thể **chia đôi màn hình** để chat hai kênh song song.
 - ⚡ **Nhanh và nhẹ**: viết bằng Rust, vẽ bằng GPU ([GPUI](https://gpui.rs), UI framework của trình soạn thảo Zed).
 - 🖥️ **Chạy trên Linux, macOS và Windows**: một ứng dụng cho cả ba nền tảng.
 - 🔒 **Dữ liệu của bạn ở trên máy bạn**: tin nhắn, ảnh, video được lưu cục bộ (SQLite + thư mục
-  media), không đi qua máy chủ trung gian nào ngoài Zalo / Lotus.
+  media), không đi qua máy chủ trung gian nào ngoài Zalo / Lotus / Telegram.
 - 🧰 **Nhiều hơn một ứng dụng chat**: lịch âm dương, nhắc hẹn, ví QR ngân hàng, clipboard,
   thư mục hội thoại, xem tài liệu… có sẵn trong app.
 
@@ -39,20 +39,30 @@ tài liệu trong cùng một cửa sổ.
 ## ✨ Tính năng
 
 ### 💬 Nhắn tin đầy đủ
-- Đăng nhập bằng **mã QR**: quét bằng app Zalo / Lotus Chat trên điện thoại.
+- Đăng nhập bằng **mã QR**: quét bằng app Zalo / Lotus Chat / Telegram trên điện thoại.
 - Tin nhắn **thời gian thực**: văn bản, ảnh, album, video, file, tin thoại, danh thiếp, link, vị trí, bình chọn, cuộc gọi.
 - **Trả lời, chuyển tiếp, thu hồi, thả cảm xúc**, @nhắc tên, sticker, GIF và emoji (bảng chọn kiểu Discord).
 - **Hẹn giờ gửi tin**: soạn trước, Zacord tự gửi đúng giờ.
 - **Đồng bộ tin nhắn cũ từ điện thoại** (Zalo): kéo lịch sử trò chuyện về máy tính, kể cả trạng thái ghim.
 
-### 👥 Hai tài khoản trong một cửa sổ
-- **Zalo** và **Lotus Chat** đăng nhập song song. Avatar từng tài khoản nằm trên cột trái, có số tin chưa đọc riêng.
-- **Chia đôi màn hình**: Zalo bên trái, Lotus Chat bên phải, mỗi bên có danh sách hội thoại và khung chat
-  riêng. Bạn kéo vách để chỉnh độ rộng 4 cột theo ý mình.
-- **Một chỗ cho mọi kênh**: **Hộp thư đến**, **Lịch**, **Ví QR** và **ô tìm kiếm** gom dữ liệu của cả Zalo và
-  Lotus. Mỗi mục có nhãn kênh (Zalo xanh / Lotus tím); bấm vào là Zacord tự chuyển sang đúng tài khoản.
+### 👥 Ba kênh chat trong một cửa sổ
+- **Zalo**, **Lotus Chat** và **Telegram** đăng nhập song song. Avatar từng tài khoản nằm trên cột trái, có số
+  tin chưa đọc riêng.
+- **Chia đôi màn hình**: hai kênh cạnh nhau, mỗi bên có danh sách hội thoại và khung chat riêng. Bấm vào kênh
+  thứ ba trên cột trái thì kênh đó **thế chỗ khung đang dùng**, khung còn lại giữ nguyên. Bạn kéo vách để chỉnh
+  độ rộng 4 cột theo ý mình.
+- **Một chỗ cho mọi kênh**: **Hộp thư đến**, **Lịch**, **Ví QR** và **ô tìm kiếm** gom dữ liệu của mọi kênh đang
+  đăng nhập. Mỗi mục có nhãn kênh (Zalo xanh / Lotus tím / Telegram xanh nhạt); bấm vào là Zacord tự chuyển
+  sang đúng tài khoản.
 - Mỗi tài khoản giữ riêng ghim, thư mục, biệt danh, ghi chú và đánh dấu.
 - **Đăng xuất không mất dữ liệu**: đăng nhập lại là dùng tiếp như cũ.
+
+### ✈️ Telegram
+- Đăng nhập bằng **mã QR** (Telegram → Cài đặt → Thiết bị → Liên kết thiết bị), hỗ trợ **mật khẩu hai lớp**.
+- Chat riêng, nhóm, siêu nhóm và kênh: văn bản, ảnh, album, video, file, tin thoại, sticker, link, vị trí;
+  **trả lời, thu hồi, thả cảm xúc**, @nhắc tên, gửi ảnh / file.
+- Số chưa đọc, ghim và **tắt thông báo** đồng bộ hai chiều với app Telegram. Hội thoại trong *Lưu trữ* tính như tắt âm.
+- Ảnh / video / file tải trực tiếp từ máy chủ Telegram và được lưu đệm trên máy; video xem được ngay khi đang tải.
 
 ### 🪷 Dành riêng cho Lotus Chat
 - Thư mục **Convo** (các cuộc thảo luận tách từ nhóm) và **Mặc kệ** (hội thoại bật *Không làm phiền*),
@@ -73,7 +83,7 @@ tài liệu trong cùng một cửa sổ.
 - **Hộp thư đến** gom mọi thứ cần xử lý của mọi kênh: tin *chưa đọc*, *được nhắc tên*, *tin đã lên lịch*,
   *nhắc hẹn*, *tin đã đánh dấu*, *lời mời kết bạn*.
 - **Tìm kiếm toàn bộ** hội thoại và nội dung tin nhắn của mọi kênh (không cần gõ dấu), có tab
-  **Tất cả | Zalo | Lotus Chat**. `Ctrl+F` tìm trong hội thoại đang mở.
+  **Tất cả | Zalo | Lotus Chat | Telegram**. `Ctrl+F` tìm trong hội thoại đang mở.
 
 ### 📅 Lịch & nhắc hẹn
 - **Lịch tháng âm – dương**: ngày âm, can chi, ngày lễ Việt Nam.
@@ -115,8 +125,8 @@ Tải gói cho máy của bạn ở trang [**Releases**](../../releases/latest):
 >   Nếu báo *"damaged"*: chạy `xattr -dr com.apple.quarantine /Applications/Zacord.app` rồi mở lại.
 > - **Windows:** ở màn hình SmartScreen chọn **More info** → **Run anyway**.
 
-**Cài xong là dùng được ngay** cho cả Zalo và Lotus Chat, không phải cài thêm gì. Mỗi gói đã kèm sẵn
-hai máy chủ nội bộ (Zalo và Lotus), Zacord tự bật chúng khi mở và tắt khi đóng. Công cụ phát video / âm thanh (mpv), xem PDF
+**Cài xong là dùng được ngay** cho Zalo, Lotus Chat và Telegram, không phải cài thêm gì. Mỗi gói đã kèm sẵn
+ba máy chủ nội bộ (Zalo, Lotus và Telegram), Zacord tự bật chúng khi mở và tắt khi đóng. Công cụ phát video / âm thanh (mpv), xem PDF
 (poppler) và sao lưu (7-Zip) được đóng kèm sẵn trong bản macOS / Windows. Bản Linux tự cài chúng qua
 `apt`, cùng font chữ, emoji màu và LibreOffice để xem Word / Excel / PowerPoint.
 
@@ -131,6 +141,9 @@ Mở **Zacord** (menu ứng dụng / icon trên màn hình nền / lệnh `zacor
 
 - **Zalo:** cửa sổ đăng nhập hiện mã QR. Mở **Zalo trên điện thoại → Quét mã QR** và xác nhận.
 - **Lotus Chat:** bấm avatar **Lotus** trên cột trái, rồi quét mã QR bằng **app Lotus Chat** trên điện thoại.
+- **Telegram:** bấm icon **Telegram** trên cột trái.
+  1. Quét mã QR: mở **Telegram trên điện thoại → Cài đặt → Thiết bị → Liên kết thiết bị**.
+  2. Nếu tài khoản bật *Xác minh hai bước*, nhập mật khẩu (mật khẩu không được lưu lại).
 
 Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **Đăng xuất** (mũi tên ra cửa) cạnh tên tài khoản ở góc dưới. Dữ liệu vẫn
 được giữ, đăng nhập lại là dùng tiếp.
@@ -150,12 +163,12 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
 └──────┴──────────────────┴──────────────────────────────────┴──────────────┘
 ```
 
-- **Cột trái:** avatar hai tài khoản (bấm để chuyển), bên dưới là thư mục hội thoại của tài khoản đang
+- **Cột trái:** avatar các tài khoản Zalo / Lotus / Telegram (bấm để chuyển), bên dưới là thư mục hội thoại của tài khoản đang
   xem. Bấm **＋** để tạo thư mục mới.
 - **Thanh tiêu đề:** ô tìm kiếm, **Hộp thư đến**, **Ví QR**, **Lịch**. Nút **chia đôi màn hình** nằm ở cuối cột trái.
 - **Chuột phải** vào hội thoại hoặc tin nhắn để xem mọi thao tác (ghim, đặt biệt danh, chuyển tiếp, hẹn nhắc…).
 
-### 3. Chat Zalo và Lotus cùng lúc (chia đôi màn hình)
+### 3. Chat hai kênh cùng lúc (chia đôi màn hình)
 
 ```
 ┌──────┬────────────┬─────────────────┬────────────┬─────────────────┐
@@ -166,11 +179,13 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
           ↔ kéo         ↔ kéo vách giữa      ↔ kéo
 ```
 
-1. Đăng nhập **cả Zalo và Lotus Chat**, mở cửa sổ đủ rộng (toàn màn hình là vừa).
+1. Đăng nhập **ít nhất hai kênh** (Zalo, Lotus Chat, Telegram), mở cửa sổ đủ rộng (toàn màn hình là vừa).
 2. Bấm nút **chia đôi** (biểu tượng hai cột) ở **cuối cột trái**. Bấm lần nữa để tắt.
-3. Bấm vào khung nào thì khung đó thành **khung đang dùng**, có vạch màu ở trên (xanh: Zalo, tím: Lotus).
-   Ô tìm kiếm, `Ctrl+F`, thư mục trên cột trái và nút *Thành viên* áp vào khung này.
-4. **Kéo các vạch dọc** giữa các cột để chỉnh độ rộng. Zacord nhớ bố cục cho lần sau.
+3. Bấm vào khung nào thì khung đó thành **khung đang dùng**, có vạch màu ở trên (xanh: Zalo, tím: Lotus, xanh
+   nhạt: Telegram). Ô tìm kiếm, `Ctrl+F`, thư mục trên cột trái và nút *Thành viên* áp vào khung này.
+4. Muốn xem **kênh thứ ba**: bấm icon của nó trên cột trái — kênh đó **thế chỗ khung đang dùng**, khung kia giữ
+   nguyên. Ví dụ đang chia đôi Zalo | Lotus và khung Zalo đang dùng, bấm Telegram → Telegram | Lotus.
+5. **Kéo các vạch dọc** giữa các cột để chỉnh độ rộng. Zacord nhớ bố cục và hai kênh đang chia đôi cho lần sau.
 
 ### 4. Những việc hay làm
 
@@ -183,7 +198,7 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
 | Đồng bộ tin nhắn cũ từ điện thoại (Zalo) | **Cài đặt** (⚙ góc dưới) → **Dữ liệu** → *Đồng bộ tin nhắn cũ*, rồi xác nhận trên điện thoại |
 | Hẹn giờ gửi một tin | Bấm **＋** cạnh ô nhập → **Lên Lịch Tin Nhắn** → chọn thời điểm (xem lại ở **Hộp thư đến → Đã lên lịch**) |
 | Tạo nhắc hẹn | Chuột phải vào tin → **Nhắc hẹn**, hoặc mở **Lịch** → chọn ngày → **＋ Tạo cuộc hẹn** (chọn hội thoại Lotus → nhắc qua bot Lota) |
-| Tìm trong một kênh | Gõ vào ô tìm kiếm trên cùng → bấm tab **Zalo** hoặc **Lotus Chat** |
+| Tìm trong một kênh | Gõ vào ô tìm kiếm trên cùng → bấm tab **Zalo**, **Lotus Chat** hoặc **Telegram** |
 | Kết bạn với người dùng Lotus | Bấm vào tên / avatar → **QR Code** → quét bằng app Lotus Chat |
 | Tìm lại một tin | Gõ vào ô tìm kiếm trên cùng (không cần dấu); đang trong hội thoại thì `Ctrl+F` |
 | Lưu tin quan trọng | Chuột phải → **Đánh dấu tin nhắn**, xem lại ở **Hộp thư đến → Đánh dấu** |
@@ -207,9 +222,9 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
 ## ❓ Câu hỏi thường gặp
 
 <details>
-<summary><b>Zacord có phải ứng dụng chính thức của Zalo hay Lotus Chat không?</b></summary>
+<summary><b>Zacord có phải ứng dụng chính thức của Zalo, Lotus Chat hay Telegram không?</b></summary>
 
-Không. Zacord là dự án độc lập, **không liên kết với Zalo / VNG hay Lotus Chat / VCCorp**. Zacord kết nối
+Không. Zacord là dự án độc lập, **không liên kết với Zalo / VNG, Lotus Chat / VCCorp hay Telegram**. Zacord kết nối
 bằng tài khoản cá nhân của bạn, giống như bản web / máy tính của từng dịch vụ. Hãy dùng có trách nhiệm:
 ứng dụng không chính thức có thể vi phạm điều khoản dịch vụ và ảnh hưởng tới tài khoản.
 </details>
@@ -223,11 +238,28 @@ Hoàn toàn trên máy của bạn:
 |---|---|---|---|
 | Tin nhắn, phiên đăng nhập Zalo | `~/.local/share/zacord/` | `~/Library/Application Support/Zacord/` | `%LOCALAPPDATA%\Zacord\` |
 | Phiên đăng nhập + nhắc hẹn Lotus Chat | `~/.config/Locord/` | `~/.config/Locord/` | `.config\Locord\` trong thư mục người dùng |
+| Phiên đăng nhập Telegram (`telegram-session.json`) | `~/.config/Zacord/` | `~/.config/Zacord/` | `.config\Zacord\` trong thư mục người dùng |
+| Ảnh / file Telegram đã tải (bộ đệm, tự dọn sau 30 ngày) | `~/.cache/zacord/telegram-media/` | `~/Library/Caches/Zacord/telegram-media/` | `%LOCALAPPDATA%\Zacord\cache\telegram-media\` |
 | Cài đặt giao diện | `~/.config/Zacord/` | `~/.config/Zacord/` | `%USERPROFILE%\.config\Zacord\` |
 | Ảnh / video đã lưu | `~/Zacord/Media/` | `~/Zacord/Media/` | `%USERPROFILE%\Zacord\Media\` |
 
 Thư mục ảnh / video đổi được trong **Cài đặt → Lưu trữ ảnh / video**. Lịch sử clipboard được mã hoá
-trước khi ghi xuống ổ đĩa. Tin nhắn Lotus Chat được đọc trực tiếp từ máy chủ Lotus, Zacord không lưu bản sao.
+trước khi ghi xuống ổ đĩa. Tin nhắn Lotus Chat và Telegram được đọc trực tiếp từ máy chủ của dịch vụ, Zacord
+không lưu bản sao.
+
+**Khoá đăng nhập được bảo vệ thế nào?** Cookie Zalo, khoá phiên Telegram / Lotus Chat, lịch sử clipboard và Ví QR đều được
+mã hoá (AES-256-GCM) bằng một khoá chính. Khoá chính nằm trong kho khoá của hệ điều hành, không nằm trong tệp:
+
+| Hệ điều hành | Kho khoá |
+|---|---|
+| Linux | Secret Service — GNOME Keyring, KWallet (Plasma 5.97+ / 6), KeePassXC; KDE đời cũ: gọi thẳng KWallet |
+| Windows | Credential Manager |
+| macOS | Keychain |
+
+Máy Linux không có kho khoá nào thì Zacord vẫn chạy với tệp `~/.config/Zacord/vault.key` (chỉ bạn đọc được) và
+nhắc bạn cài kho khoá. Ba máy chủ nội bộ chỉ nhận lệnh gọi mang mã sinh từ khoá chính, nên chương trình khác trên
+máy không đọc / gửi được tin qua chúng. Chép riêng thư mục dữ liệu sang máy khác sẽ không đăng nhập được — phải
+quét QR lại. Biến `ZCA_MASTER_KEY` (≥ 16 ký tự) để tự đặt khoá chính cho máy không có màn hình.
 </details>
 
 <details>
@@ -248,7 +280,8 @@ vẫn nhắc bình thường, chỉ là không hiện trong Lịch của Zacord.
 <details>
 <summary><b>Không thấy nút chia đôi màn hình hoạt động?</b></summary>
 
-Chia đôi chỉ bật khi **cả Zalo và Lotus Chat đều đã đăng nhập** và cửa sổ rộng từ khoảng 1100 px trở lên.
+Chia đôi chỉ bật khi **ít nhất hai kênh đã đăng nhập** (kênh của cả hai khung) và cửa sổ rộng từ khoảng 1100 px
+trở lên.
 Thu nhỏ cửa sổ thì Zacord tự quay về bố cục một tài khoản, mở rộng lại thì chia đôi tiếp.
 </details>
 
@@ -294,12 +327,14 @@ Zacord gồm các phần trong cùng repo:
 | [`crates/zca`](crates/zca/) | Thư viện Zalo client viết bằng Rust (port của `zca-js`): đăng nhập QR, realtime, đồng bộ |
 | [`crates/zca-server`](crates/zca-server/) | Máy chủ nội bộ cho **Zalo**: REST + SSE (axum), lưu mọi thứ vào **SQLite** (cổng 29467) |
 | [`crates/locord-server`](crates/locord-server/) | Máy chủ nội bộ cho **Lotus Chat**: nói giao thức MTProto với máy chủ Lotus, đưa ra cùng kiểu REST + SSE (cổng 3003) |
+| [`crates/telecord-server`](crates/telecord-server/) | Máy chủ nội bộ cho **Telegram**: MTProto theo schema TL chính thức (`schema/api.tl`), đăng nhập QR + mật khẩu hai lớp (SRP), cùng kiểu REST + SSE (cổng 3004) |
 
 ```bash
-./zacord-gpui/run.sh                    # build cả hai máy chủ + app rồi mở (môi trường dev)
-(cd zacord-gpui && cargo run)           # chỉ mở app: tự bật zca-server + locord-server đã build trong repo
+./zacord-gpui/run.sh                    # build cả ba máy chủ + app rồi mở (môi trường dev)
+(cd zacord-gpui && cargo run)           # chỉ mở app: tự bật các máy chủ đã build trong repo
 cargo test -p zca-server                # test máy chủ Zalo
 (cd crates/locord-server && cargo test) # test máy chủ Lotus
+(cd crates/telecord-server && cargo test) # test máy chủ Telegram
 (cd zacord-gpui && cargo test)          # test ứng dụng
 ```
 
@@ -307,6 +342,10 @@ Chạy riêng máy chủ Zalo: `cargo run -p zca-server -- --port 29467` (hoặc
 `SQLITE_PATH` chọn file DB, `RUST_LOG=info` để xem log. Máy chủ Lotus: `locord-server --port 3003`
 (`--demo` = dữ liệu mẫu, không cần tài khoản thật). Tài liệu dịch ngược giao thức Lotus:
 [`crates/locord-server/docs/RE-LotusChat.md`](crates/locord-server/docs/RE-LotusChat.md).
+
+Máy chủ Telegram: `telecord-server --port 3004`. Ứng dụng có sẵn `api_id` /
+`api_hash`; muốn dùng cặp khác thì đặt biến môi trường `TELEGRAM_API_ID` / `TELEGRAM_API_HASH`. `TELEGRAM_DEBUG=1` để xem log chi tiết. Schema TL
+(`crates/telecord-server/schema/api.tl`) là bản của Telegram Desktop; cập nhật layer = thay tệp này.
 
 Chi tiết build, kiến trúc và quy ước code: [`zacord-gpui/README.md`](zacord-gpui/README.md).
 
@@ -329,6 +368,6 @@ Sau mỗi lần phát hành nhớ `git pull` để lấy commit `chore(release)`
 
 <div align="center">
 
-Mã nguồn theo giấy phép **GPL-3.0-or-later** · Zacord không liên kết với Zalo / VNG hay Lotus Chat / VCCorp · Discord là thương hiệu của Discord Inc.
+Mã nguồn theo giấy phép **GPL-3.0-or-later** · Zacord không liên kết với Zalo / VNG, Lotus Chat / VCCorp hay Telegram · Discord là thương hiệu của Discord Inc.
 
 </div>

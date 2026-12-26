@@ -6,7 +6,7 @@
 #   ARCHS="aarch64" ./zacord-gpui/packaging/build-dmg.sh   # chỉ một kiến trúc (nhanh hơn)
 #
 # Không tự nâng phiên bản (khác build-deb.sh): dùng đúng `version` trong zacord-gpui/Cargo.toml.
-# .app gồm GUI + backend zca-server (Zalo) + locord-server (Lotus Chat); GUI tự bật các server đi kèm khi
+# .app gồm GUI + backend zca-server (Zalo) + locord-server (Lotus Chat) + telecord-server (Telegram); GUI tự bật các server đi kèm khi
 # mở (src/server_launch.rs).
 # Công cụ ngoài ĐÓNG KÈM trong Contents/Resources/tools (app tự thêm vào PATH) → cài xong dùng ngay:
 # mpv (video / âm thanh), pdftoppm (xem PDF), 7zz (sao lưu .7z) — lấy từ Homebrew, dylibbundler gom
@@ -28,7 +28,7 @@ read -ra arch_list <<<"$ARCHS"
 if [ "${#arch_list[@]}" -gt 1 ]; then SUFFIX=universal; else SUFFIX="${arch_list[0]/aarch64/arm64}"; fi
 DMG="$OUT/Zacord-${VERSION}-macos-${SUFFIX}.dmg"
 
-gui_bins=(); srv_bins=(); lotus_bins=()
+gui_bins=(); srv_bins=(); lotus_bins=(); telegram_bins=()
 for arch in $ARCHS; do
 	target="${arch}-apple-darwin"
 	rustup target add "$target" >/dev/null
@@ -37,6 +37,9 @@ for arch in $ARCHS; do
 	echo "▶ Build locord-server ($target)..."
 	( cd "$ROOT/crates/locord-server" && env -u CARGO_TARGET_DIR cargo build --release --target "$target" )
 	lotus_bins+=("$ROOT/crates/locord-server/target/$target/release/locord-server")
+	echo "▶ Build telecord-server ($target)..."
+	( cd "$ROOT/crates/telecord-server" && env -u CARGO_TARGET_DIR cargo build --release --target "$target" )
+	telegram_bins+=("$ROOT/crates/telecord-server/target/$target/release/telecord-server")
 	echo "▶ Build GUI ($target)..."
 	( cd "$SRC" && cargo build --release --target "$target" )
 	srv_bins+=("$ROOT/target/$target/release/zca-server")
@@ -50,6 +53,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$OUT"
 lipo -create -output "$APP/Contents/MacOS/Zacord" "${gui_bins[@]}"
 lipo -create -output "$APP/Contents/MacOS/zca-server" "${srv_bins[@]}"
 lipo -create -output "$APP/Contents/MacOS/locord-server" "${lotus_bins[@]}"
+lipo -create -output "$APP/Contents/MacOS/telecord-server" "${telegram_bins[@]}"
 chmod 755 "$APP/Contents/MacOS/"*
 
 echo "▶ Đóng kèm công cụ (mpv, pdftoppm, 7zz)..."
@@ -122,6 +126,7 @@ PLIST
 # Ký ad-hoc (bắt buộc với binary arm64; không phải chữ ký Developer ID → Gatekeeper vẫn hỏi lần đầu).
 codesign --force --sign - "$APP/Contents/MacOS/zca-server"
 codesign --force --sign - "$APP/Contents/MacOS/locord-server"
+codesign --force --sign - "$APP/Contents/MacOS/telecord-server"
 codesign --force --deep --sign - "$APP"
 
 # Ảnh đĩa: Zacord.app + lối tắt tới /Applications (kéo-thả để cài).

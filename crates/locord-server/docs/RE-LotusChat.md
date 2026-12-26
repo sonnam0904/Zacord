@@ -297,3 +297,25 @@ Máy chủ là nguồn duy nhất; GUI không tự cộng cho Lotus, chỉ hiệ
 - Tin mới: cộng tạm, sau ≤ 1,5 giây hỏi lại bằng `messages.getPeerDialogs#e470bcfd`.
 - Mỗi phút: đối chiếu lại trang đầu `getDialogs` + hội thoại ghim + hội thoại còn chưa đọc.
 - Đánh dấu đã đọc gửi `max_id` = id tin mới nhất (trước đây gửi 0).
+
+## Ghim / bỏ ghim tin nhắn (`messages.multiplePinnedMessageLayer139`)
+
+Đọc từ bản Linux (`Lotus`, còn ký hiệu động): `ApiWrap::updatePinnedMessage(bool pin, PeerData*, int id,
+int pinType, int asAlias, PeerType, vector<int> listUserId, vector<PinData> unpinned, int timeAutoUnpin,
+int pinnerId)` tại `0x3235f10` dựng request; mỗi cờ chỉ bật khi giá trị khác 0 / danh sách khác rỗng:
+bit 0 `pin`, 1 `id`, 2 `pin_type`, 3 `as_alias`, 4 `list_user_id`, 5 `time_auto_unpin`,
+6 `unpinned_message_list`, 7 `pinner_id`. Thiếu `pin_type` thì máy chủ không ghim.
+
+| `pin_type` | Chat riêng | Nhóm thường | Siêu nhóm / kênh |
+|---|---|---|---|
+| Ghim cho mọi người | 3 | 8 | 15 |
+| Bỏ ghim (ghim chung) | 4 | 11 | 11 |
+| Ghim riêng cho tôi | 1 | 17 | 17 |
+| Bỏ ghim (ghim riêng) | 2 | 12 | 12 |
+| Ghim cho một số thành viên (`list_user_id`) | — | 5 | 5 |
+
+Nguồn: bốn nút của `PinMessageBox` (các lambda quanh `0x1f8f2b9…0x1f8fb03`) và menu chuột phải của
+`HistoryInner` (`0x27c13a2`: tin có ghim `type & ~0x10 == 1` → bỏ ghim bằng 2 / 12, không thì 4 / 11).
+Việc gán "mọi người" = 3 / 8 / 15 và "riêng tôi" = 1 / 17 là suy luận từ cấu trúc mã (ba giá trị theo loại
+hội thoại như `update{User,Chat,Channel}PinnedMessage`), chưa đối chiếu với nhãn nút. `time_auto_unpin`:
+259200 / 604800 / 2592000 / 5184000 giây hoặc 0 (không tự gỡ).

@@ -42,6 +42,8 @@ const GROUP_GAP_MS: i64 = 7 * 60 * 1000;
 const MAX_ATTACHMENT_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 10;
 const PAGE: usize = 50;
+/// Số tin nạp quanh một tin cũ khi nhảy tới nó.
+const JUMP_PAGE: usize = 60;
 
 /// 6 cảm xúc chuẩn của Zalo cho hàng reaction nhanh.
 pub(super) const QUICK_REACTIONS: [&str; 6] = ["❤️", "👍", "🤣", "😮", "😢", "😡"];
@@ -178,6 +180,7 @@ pub(super) enum Submenu {
     None,
     Emoji,
     Remind,
+    Pin,
 }
 
 /// Đoạn chữ đang bôi đen trong MỘT tin nhắn (kéo chuột trên nội dung text).
@@ -249,11 +252,18 @@ pub struct MessageView {
     pub(super) reminder_titles: HashMap<String, String>,
     reminder_fetch_scheduled: bool,
 
+    /// Tin đang ghim trong hội thoại (thanh ghim ở đầu khung chat) + tin đang hiện trên thanh.
+    pub(super) pins: Vec<Message>,
+    pub(super) pin_ix: usize,
+    /// Đang xổ danh sách mọi tin ghim.
+    pub(super) pins_open: bool,
+    pins_gen: u64,
+
     // Nhảy tới tin gốc của nhắc hẹn.
     pending_jump: Option<(String, String)>, // (msgId, cliMsgId)
-    jump_retries: u32,
-    /// ts của tin đang chờ nhảy tới (0 = không biết) → nạp tin cũ tới khi qua mốc này thay vì giới hạn số trang.
-    jump_ts: i64,
+    /// Đang xem một đoạn cũ: danh sách dừng trước tin mới nhất (tin mới hơn chưa nạp).
+    newer_gap: bool,
+    loading_newer: bool,
     pub(super) flash_uid: Option<u64>,
     /// Thanh action của tin (uid) đang được trỏ chuột — giữ thanh hiện khi chuột rời tin đi lên thanh
     /// (với tin gộp, thanh nằm phía trên, ngoài vùng hover của tin).
@@ -379,6 +389,10 @@ impl MessageView {
             if event.is_scrolled && event.visible_range.start <= 12 {
                 weak.update(cx, |this, cx| this.load_older(cx)).ok();
             }
+            // Đang xem đoạn cũ, cuộn xuống gần cuối đoạn → nạp tiếp tin mới hơn.
+            if event.visible_range.end + 12 >= event.count {
+                weak.update(cx, |this, cx| this.load_newer(cx)).ok();
+            }
         });
 
         MessageView {
@@ -409,9 +423,13 @@ impl MessageView {
             sticker_pending: HashSet::new(),
             reminder_titles: HashMap::new(),
             reminder_fetch_scheduled: false,
+            pins: Vec::new(),
+            pin_ix: 0,
+            pins_open: false,
+            pins_gen: 0,
             pending_jump: None,
-            jump_retries: 0,
-            jump_ts: 0,
+            newer_gap: false,
+            loading_newer: false,
             flash_uid: None,
             bar_hover: None,
             my_ids: HashSet::new(),
@@ -535,6 +553,7 @@ impl MessageView {
     pub fn close_thread(&mut self, cx: &mut Context<Self>) {
         self.thread_id.clear();
         self.title.clear();
+        self.clear_pins();
         self.cancel_reply(cx);
         self.hide_completer(cx);
         self.attachments.clear();
@@ -625,6 +644,11 @@ impl MessageView {
 
     /// Tải lại thread đang mở (vd sau khi SSE kết nối lại).
     pub fn reload_current(&mut self, cx: &mut Context<Self>) {
+        // Đang xem / đang mở một đoạn cũ → giữ nguyên chỗ đọc; tin mới nạp khi cuộn xuống.
+        if self.newer_gap || self.pending_jump.is_some() {
+            self.load_pins(cx);
+            return;
+        }
         if !self.thread_id.is_empty() {
             self.load_thread(self.thread_id.clone(), self.ty, self.title.clone(), cx);
         }
@@ -650,6 +674,8 @@ impl MessageView {
         self.input.update(cx, |input, cx| input.set_disabled(false, cx));
         if switching {
             self.cancel_reply(cx); // reset trả lời khi chuyển room
+            self.clear_pins();
+            self.pending_jump = None;
             // Reset autocomplete @/ cho room mới: ẩn popup, quên thành viên + mention cũ.
             self.hide_completer(cx);
             self.members.clear();
@@ -672,6 +698,9 @@ impl MessageView {
         self.oldest_ts = 0;
         self.loading_older = false;
         self.no_more_older = false;
+        self.newer_gap = false;
+        self.loading_newer = false;
+        self.load_pins(cx);
         // Nạp SẴN thành viên/danh bạ để tô mention "@Tên" trong tin thành chip bấm được (không đợi gõ @).
         self.load_members_for_mention(cx);
 
@@ -683,9 +712,12 @@ impl MessageView {
             if this.load_gen != generation {
                 return; // đã chuyển room khác
             }
-            let Ok(msgs) = result else { return };
+            let Ok(msgs) = result else {
+                this.pending_jump = None;
+                return;
+            };
             this.oldest_ts = msgs.last().map(|m| m.ts).unwrap_or(0); // tin cũ nhất → beforeTs kế
-            this.no_more_older = msgs.len() < PAGE; // trang đầu đã < limit ⇒ hết tin cũ
+            this.no_more_older = this.is_last_page(msgs.len(), PAGE); // trang đầu đã thiếu ⇒ hết tin cũ
             this.loading_older = false;
             this.loaded = msgs; // buffer (newest-first)
             this.render_messages(unread, cx);
@@ -878,11 +910,12 @@ impl MessageView {
         self.top_day = older.last().map(|m| day_key(m.ts)).unwrap_or_default(); // tin cũ nhất giờ ở đỉnh
         self.loaded.extend(older);
         cx.notify();
+    }
 
-        // Đang chờ nhảy tới một tin → thử tìm lại sau khi vừa nạp thêm khối tin cũ.
-        if self.pending_jump.is_some() {
-            self.try_jump_to_pending(cx);
-        }
+    /// Trang trả về ít tin hơn yêu cầu = hết lịch sử. Lotus / Telegram bỏ bớt tin đã xoá khỏi trang nên trang thiếu
+    /// vài tin chưa phải là hết — chỉ coi là hết khi hụt quá nửa.
+    fn is_last_page(&self, got: usize, page: usize) -> bool {
+        got < if self.client.is_mtproto() { page / 2 } else { page }
     }
 
     /// Cuộn lên gần đỉnh → kéo 50 tin cũ hơn `oldest_ts` rồi prepend.
@@ -901,13 +934,10 @@ impl MessageView {
             let Ok(older) = result else { return };
             if older.is_empty() {
                 this.no_more_older = true;
-                if this.pending_jump.is_some() {
-                    this.try_jump_to_pending(cx);
-                }
                 return;
             }
             this.oldest_ts = older.last().map(|m| m.ts).unwrap_or(0);
-            if older.len() < PAGE {
+            if this.is_last_page(older.len(), PAGE) {
                 this.no_more_older = true;
             }
             this.prepend_older(older, cx);
@@ -917,6 +947,18 @@ impl MessageView {
     /// Thêm một tin vào cuối (dùng cho realtime). Bỏ qua nếu không thuộc thread đang mở.
     pub fn append_if_current(&mut self, m: &Message, cx: &mut Context<Self>) {
         if self.thread_id.is_empty() || m.conv_id != self.thread_id {
+            return;
+        }
+        // Đang xem một đoạn cũ → nối tin mới vào sẽ hụt khúc giữa: chờ cuộn xuống mới nạp. Tin mình vừa gửi thì về
+        // cuối hội thoại để thấy nó.
+        if self.newer_gap {
+            if self.is_mine(m) {
+                self.jump_to_latest(cx);
+            }
+            return;
+        }
+        // Tin vừa được nạp theo trang, giờ mới tới qua realtime.
+        if self.loaded.iter().take(PAGE).any(|l| is_msg(l, &m.msg_id, "")) {
             return;
         }
         // Ảnh thuộc một album đang hiển thị (gửi nhiều ảnh cùng lúc → Zalo đẩy về từng ảnh một) → gộp
@@ -976,12 +1018,21 @@ impl MessageView {
 
     /// Danh sách có đang bị cuộn lên khỏi đáy không (đáy = `item_ix == số item`).
     pub(super) fn is_scrolled_up(&self) -> bool {
+        self.newer_gap || self.list_scrolled_up()
+    }
+
+    fn list_scrolled_up(&self) -> bool {
         !self.items.is_empty() && self.list_state.logical_scroll_top().item_ix < self.items.len()
     }
 
     /// Nút mũi tên: nhảy về tin mới nhất và bỏ mọi lệnh nhảy/nhấn nền đang chờ.
     pub(super) fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
         self.pending_jump = None;
+        if self.newer_gap {
+            // Tin mới nhất chưa nằm trong danh sách → nạp lại trang cuối.
+            self.load_thread(self.thread_id.clone(), self.ty, self.title.clone(), cx);
+            return;
+        }
         self.scroll_to_bottom();
         cx.notify();
     }
@@ -995,16 +1046,15 @@ impl MessageView {
         let mut changed = false;
         for item in &mut self.items {
             let Item::Message(row) = item else { continue };
-            // Chỉ patch các tin CHƯA có tên (server chưa resolve lúc nạp).
-            if !row.msg.sender_name.is_empty() {
-                continue;
-            }
+            // Tin chưa có tên lúc nạp, hoặc người gửi vừa đổi ảnh đại diện / tên.
             let Some((name, avatar)) = resolved.get(&row.msg.from_id) else { continue };
-            if !name.is_empty() {
+            if !name.is_empty() && row.who != *name {
                 row.who = name.clone();
+                row.msg.sender_name = name.clone();
                 changed = true;
             }
-            if !avatar.is_empty() {
+            if !avatar.is_empty() && row.avatar != *avatar {
+                row.msg.sender_avatar = avatar.clone();
                 row.avatar = avatar.clone();
                 changed = true;
             }
@@ -1018,6 +1068,10 @@ impl MessageView {
     pub fn mark_undone(&mut self, conv_id: &str, cli_msg_id: &str, msg_id: &str, cx: &mut Context<Self>) {
         if conv_id != self.thread_id {
             return;
+        }
+        // Tin ghim bị xoá → danh sách ghim đổi theo.
+        if self.pins.iter().any(|m| is_msg(m, msg_id, cli_msg_id)) {
+            self.load_pins(cx);
         }
         for item in &mut self.items {
             let Item::Message(row) = item else { continue };
@@ -1097,19 +1151,158 @@ impl MessageView {
         });
     }
 
-    // ---- nhảy tới một tin (từ nhắc hẹn) ----------------------------------------------------
+    // ---- tin ghim --------------------------------------------------------------------------
 
-    /// Cuộn tới + nháy sáng một tin trong thread ĐANG MỞ (nếu chưa nạp thì kéo tin cũ dần để tìm).
-    pub fn scroll_to_message(&mut self, msg_id: String, cli_msg_id: String, cx: &mut Context<Self>) {
-        self.scroll_to_message_at(msg_id, cli_msg_id, 0, cx);
+    fn clear_pins(&mut self) {
+        self.pins_gen += 1; // bỏ kết quả đang chờ của hội thoại cũ
+        self.pins.clear();
+        self.pin_ix = 0;
+        self.pins_open = false;
     }
 
-    /// Như `scroll_to_message` nhưng biết trước ts của tin (vd kết quả tìm kiếm) → nạp lùi đủ xa tới
-    /// tin đó dù cũ cả năm.
-    pub fn scroll_to_message_at(&mut self, msg_id: String, cli_msg_id: String, ts: i64, cx: &mut Context<Self>) {
+    /// Hỏi lại danh sách tin ghim của hội thoại đang mở (giữ tin đang hiện trên thanh nếu còn ghim).
+    fn load_pins(&mut self, cx: &mut Context<Self>) {
+        self.pins_gen += 1;
+        let generation = self.pins_gen;
+        let (client, thread_id, ty) = (self.client.clone(), self.thread_id.clone(), self.ty);
+        ui::api(cx, move || client.pinned_messages(&thread_id, ty), move |this, result, cx| {
+            if this.pins_gen != generation {
+                return;
+            }
+            match result {
+                Ok(mut pins) => {
+                    // Thêm các tin tôi ghim riêng trên máy này (chưa có trong danh sách của máy chủ).
+                    for local in super::local_pins::list(this.client.kind(), &this.thread_id) {
+                        if !pins.iter().any(|p| Self::same_message(p, &local)) {
+                            pins.push(local);
+                        }
+                    }
+                    let shown = this.pins.get(this.pin_ix).map(|m| (m.msg_id.clone(), m.cli_msg_id.clone()));
+                    this.pin_ix = pins.iter().position(|m| Some((m.msg_id.clone(), m.cli_msg_id.clone())) == shown).unwrap_or(0);
+                    this.pins = pins;
+                    this.pins_open &= this.pins.len() > 1;
+                    cx.notify();
+                }
+                Err(e) => {
+                    log::warn!("tin ghim: {}", e.message);
+                    // Không hỏi được máy chủ → vẫn hiện các tin ghim riêng trên máy.
+                    this.pins = super::local_pins::list(this.client.kind(), &this.thread_id);
+                    this.pin_ix = 0;
+                    this.pins_open = false;
+                    cx.notify();
+                }
+            }
+        });
+    }
+
+    fn same_message(a: &Message, b: &Message) -> bool {
+        let same = |a: &str, b: &str| !a.is_empty() && a != "0" && a == b;
+        same(&a.msg_id, &b.msg_id) || same(&a.cli_msg_id, &b.cli_msg_id)
+    }
+
+    /// Máy chủ báo danh sách tin ghim của `conv_id` vừa đổi.
+    pub fn pinned_changed(&mut self, conv_id: &str, cx: &mut Context<Self>) {
+        if !conv_id.is_empty() && conv_id == self.thread_id {
+            self.load_pins(cx);
+        }
+    }
+
+    /// Tin này có đang nằm trong danh sách ghim của hội thoại không.
+    pub(super) fn is_pinned(&self, m: &Message) -> bool {
+        self.pins.iter().any(|p| Self::same_message(p, m))
+    }
+
+    /// Ghim tin `uid` cho mọi người hoặc cho riêng tôi (menu chuột phải).
+    pub(super) fn pin_message(&mut self, uid: u64, only_me: bool, cx: &mut Context<Self>) {
+        let Some(row) = self.row(uid) else { return };
+        let msg = row.msg.clone();
+        self.set_message_pinned(&msg, true, only_me, cx);
+    }
+
+    /// Bỏ ghim tin `uid` (menu chuột phải).
+    pub(super) fn unpin_message(&mut self, uid: u64, cx: &mut Context<Self>) {
+        let Some(row) = self.row(uid) else { return };
+        let msg = row.msg.clone();
+        self.set_message_pinned(&msg, false, false, cx);
+    }
+
+    /// Bỏ ghim tin ghim thứ `ix` (nút trên thanh / danh sách ghim).
+    pub(super) fn unpin_at(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(msg) = self.pins.get(ix).cloned() {
+            self.set_message_pinned(&msg, false, false, cx);
+        }
+    }
+
+    /// `only_me` (chỉ khi ghim): ghim riêng cho tôi — nơi máy chủ không có ghim riêng thì lưu trên máy này.
+    fn set_message_pinned(&mut self, msg: &Message, pin: bool, only_me: bool, cx: &mut Context<Self>) {
+        let (msg_id, cli_msg_id) = (msg.msg_id.clone(), msg.cli_msg_id.clone());
+        if msg_id.is_empty() && cli_msg_id.is_empty() {
+            return;
+        }
+        if pin && only_me && !self.client.has_private_pins(self.ty) {
+            let mut msg = msg.clone();
+            (msg.conv_id, msg.account) = (self.thread_id.clone(), self.client.kind());
+            super::local_pins::add(&msg, self.ty);
+            self.flash_notice("Đã ghim tin nhắn cho riêng bạn (chỉ lưu trên máy này)", cx);
+            self.load_pins(cx);
+            return;
+        }
+        if !pin {
+            let mut local = msg.clone();
+            (local.conv_id, local.account) = (self.thread_id.clone(), self.client.kind());
+            if super::local_pins::remove(&local) {
+                self.flash_notice("Đã bỏ ghim tin nhắn", cx);
+                self.load_pins(cx);
+                return;
+            }
+        }
+        let (client, thread_id, ty) = (self.client.clone(), self.thread_id.clone(), self.ty);
+        let requested = thread_id.clone();
+        ui::api(cx, move || client.pin_message(&thread_id, ty, &msg_id, &cli_msg_id, pin, only_me), move |this, result, cx| {
+            if this.thread_id != requested {
+                return;
+            }
+            match result {
+                Ok(_) => {
+                    this.flash_notice(
+                        match (pin, only_me) {
+                            (true, true) => "Đã ghim tin nhắn cho riêng bạn",
+                            (true, false) => "Đã ghim tin nhắn cho mọi người",
+                            _ => "Đã bỏ ghim tin nhắn",
+                        },
+                        cx,
+                    );
+                    this.load_pins(cx);
+                }
+                Err(e) => this.flash_notice(format!("{}: {}", if pin { "Không ghim được tin" } else { "Không bỏ ghim được tin" }, e.message), cx),
+            }
+        });
+    }
+
+    /// Bấm một tin ghim → cuộn tới tin đó.
+    pub(super) fn jump_to_pin(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(m) = self.pins.get(ix) else { return };
+        let (msg_id, cli_msg_id) = (m.msg_id.clone(), m.cli_msg_id.clone());
+        self.pin_ix = ix;
+        self.pins_open = false;
+        self.scroll_to_message(msg_id, cli_msg_id, cx);
+        cx.notify();
+    }
+
+    /// Bấm thanh ghim: tới tin đang hiện, rồi thanh chuyển sang tin ghim kế (như Telegram).
+    pub(super) fn jump_to_shown_pin(&mut self, cx: &mut Context<Self>) {
+        let ix = self.pin_ix;
+        self.jump_to_pin(ix, cx);
+        if self.pins.len() > 1 {
+            self.pin_ix = (ix + 1) % self.pins.len();
+        }
+    }
+
+    // ---- nhảy tới một tin (từ nhắc hẹn) ----------------------------------------------------
+
+    /// Cuộn tới + nháy sáng một tin trong thread ĐANG MỞ (chưa nạp thì xin đoạn lịch sử quanh nó).
+    pub fn scroll_to_message(&mut self, msg_id: String, cli_msg_id: String, cx: &mut Context<Self>) {
         self.pending_jump = Some((msg_id, cli_msg_id));
-        self.jump_retries = 0;
-        self.jump_ts = ts;
         self.try_jump_to_pending(cx);
     }
 
@@ -1148,9 +1341,10 @@ impl MessageView {
         if self.loaded.is_empty() {
             return; // thread đang nạp lần đầu → đợi render_messages gọi lại
         }
-        if let Some((ix, uid)) = self.find_message_index(&msg_id, &cli_msg_id) {
+        if let Some((ix, uid)) =
+            self.find_message_index(&msg_id, &cli_msg_id).or_else(|| self.find_hidden_message(&msg_id, &cli_msg_id))
+        {
             self.pending_jump = None;
-            self.jump_retries = 0;
             // Cuộn tới (tin nằm gần đỉnh khung, chừa 1 mục phía trên làm ngữ cảnh) rồi nháy sáng. Không
             // dùng scroll_to_reveal_item: với các tin chưa đo chiều cao nó ước lượng sai → lệch vị trí.
             self.list_state.scroll_to(ListOffset { item_ix: ix.saturating_sub(1), offset_in_item: px(0.) });
@@ -1167,17 +1361,99 @@ impl MessageView {
             cx.notify();
             return;
         }
-        // Chưa nạp → kéo tin cũ dần (có giới hạn) rồi thử lại; được gọi lại sau prepend.
-        // Biết ts → cứ nạp lùi tới khi tin cũ nhất đã cũ hơn tin cần tìm; không biết → tối đa 12 trang.
-        let keep_loading = if self.jump_ts > 0 { self.oldest_ts >= self.jump_ts && self.jump_retries < 400 } else { self.jump_retries < 12 };
-        if !self.no_more_older && keep_loading {
-            if !self.loading_older {
-                self.jump_retries += 1;
-                self.load_older(cx);
+        self.load_around(msg_id, cli_msg_id, cx);
+    }
+
+    /// Tin cần tới chưa nạp → xin thẳng đoạn lịch sử quanh nó (một lượt hỏi, dù tin cũ cỡ nào) và thay danh sách đang
+    /// hiện bằng đoạn đó. Phần tin mới hơn đoạn này được nạp dần khi cuộn xuống (`load_newer`).
+    fn load_around(&mut self, msg_id: String, cli_msg_id: String, cx: &mut Context<Self>) {
+        self.load_gen += 1; // bỏ mọi trang đang nạp dở của danh sách cũ
+        let generation = self.load_gen;
+        self.loading_older = true; // chưa nạp trang khác trong lúc chờ
+        self.loading_newer = false;
+        ui::after(cx, Duration::from_millis(700), move |this, cx| {
+            if this.load_gen == generation && this.pending_jump.is_some() {
+                this.flash_notice("Đang mở tin nhắn…", cx);
             }
-        } else {
-            self.pending_jump = None;
+        });
+        let (client, thread_id) = (self.client.clone(), self.thread_id.clone());
+        let (id, cli) = (msg_id.clone(), cli_msg_id.clone());
+        ui::api(cx, move || client.messages_around(&thread_id, JUMP_PAGE, &id, &cli), move |this, result, cx| {
+            if this.load_gen != generation {
+                return;
+            }
+            this.loading_older = false;
+            // Trong lúc chờ người dùng đã nhảy tới tin khác / về cuối → bỏ kết quả này.
+            if this.pending_jump.as_ref() != Some(&(msg_id.clone(), cli_msg_id.clone())) {
+                return;
+            }
+            let found = result.map(|(msgs, more)| (msgs.iter().any(|m| is_msg(m, &msg_id, &cli_msg_id)), msgs, more));
+            match found {
+                Ok((true, msgs, has_newer)) => {
+                    this.oldest_ts = msgs.last().map(|m| m.ts).unwrap_or(0);
+                    this.no_more_older = false;
+                    this.newer_gap = has_newer;
+                    this.loaded = msgs;
+                    this.render_messages(0, cx); // gọi lại try_jump_to_pending → cuộn tới tin
+                }
+                Ok(_) => {
+                    this.pending_jump = None;
+                    this.flash_notice("Không tìm thấy tin nhắn này (đã bị xoá hoặc chưa đồng bộ về máy).", cx);
+                }
+                Err(e) => {
+                    this.pending_jump = None;
+                    this.flash_notice(format!("Chưa mở được tin nhắn: {}", e.message), cx);
+                }
+            }
+        });
+    }
+
+    /// Đang xem một đoạn cũ và cuộn xuống gần cuối đoạn → nạp tiếp tin mới hơn, nối vào đáy.
+    fn load_newer(&mut self, cx: &mut Context<Self>) {
+        if !self.newer_gap || self.loading_newer || self.loading_older || self.thread_id.is_empty() {
+            return;
         }
+        let Some(last) = self.loaded.first().cloned() else { return };
+        self.loading_newer = true;
+        let (client, thread_id, generation) = (self.client.clone(), self.thread_id.clone(), self.load_gen);
+        ui::api(cx, move || client.messages_after(&thread_id, PAGE, &last), move |this, result, cx| {
+            if this.load_gen != generation {
+                return;
+            }
+            this.loading_newer = false;
+            let Ok((mut newer, has_newer)) = result else { return };
+            this.newer_gap = has_newer;
+            newer.retain(|m| !this.loaded.iter().take(PAGE).any(|l| is_msg(l, &m.msg_id, &m.cli_msg_id)));
+            this.collect_albums(&newer);
+            let at_bottom = !this.list_scrolled_up();
+            let before = this.items.len();
+            for m in newer.iter().rev() {
+                this.push_message(m, cx);
+            }
+            let added = this.items.len() - before;
+            this.list_state.splice(before..before, added);
+            // Đang ở sát đáy: danh sách bám đáy nên sẽ nhảy qua khối vừa nối → giữ ở tin đầu của khối.
+            if at_bottom && added > 0 {
+                this.list_state.scroll_to(ListOffset { item_ix: before.saturating_sub(1), offset_in_item: px(0.) });
+            }
+            newer.append(&mut this.loaded);
+            this.loaded = newer;
+            cx.notify();
+        });
+    }
+
+    /// Tin đã nạp nhưng không có dòng riêng (ảnh thứ 2, 3… của album gộp chung một dòng) → dòng gần nó nhất.
+    fn find_hidden_message(&self, msg_id: &str, cli_msg_id: &str) -> Option<(usize, u64)> {
+        let ts = self.loaded.iter().find(|m| is_msg(m, msg_id, cli_msg_id))?.ts;
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, item)| match item {
+                Item::Message(row) => Some(((row.msg.ts - ts).abs(), ix, row.uid)),
+                _ => None,
+            })
+            .min()
+            .map(|(_, ix, uid)| (ix, uid))
     }
 
     // ---- menu / cảm xúc --------------------------------------------------------------------
@@ -1732,13 +2008,13 @@ impl MessageView {
             _ => String::new(),
         };
         let body = json!({
+            "kind": self.client.kind().slug(),
             "convId": self.thread_id, "threadType": if self.ty == ThreadType::Group { 1 } else { 0 },
             "bin": card.bin, "bankName": card.bank_name, "account": card.account, "holder": holder,
             "amount": card.amount, "purpose": card.purpose, "vietqr": card.vietqr, "qrImage": card.qr_image,
             "logo": card.logo, "msgId": row.msg.msg_id, "cliMsgId": row.msg.cli_msg_id,
         });
-        let client = self.client.clone();
-        ui::api(cx, move || client.save_bank_account(body), |this, result, cx| {
+        ui::api(cx, move || ZcaClient::wallet().wallet_save(body), |this, result, cx| {
             match result {
                 Ok(_) => {
                     this.send_notice = Some("Đã lưu tài khoản vào Ví QR (xem ở nút ví trên cùng hoặc sidebar phải).".into());
@@ -1904,6 +2180,10 @@ impl MessageView {
             self.add_attachments(paths.split(',').map(PathBuf::from).collect(), cx);
         } else if what == "plus" {
             self.plus_menu_open = true;
+        } else if what == "pins" {
+            self.pins_open = true;
+        } else if what == "pin-jump" {
+            self.jump_to_pin(self.pins.len().saturating_sub(1), cx);
         } else {
             let tab = match what {
                 "picker:gif" => PickerTab::Gif,
@@ -2648,6 +2928,12 @@ impl Render for MessageView {
             .size_full();
         self.render_chat(messages, cx)
     }
+}
+
+/// Tin `m` có phải tin mang id này không ("" / "0" = thiếu id, không dùng để so).
+fn is_msg(m: &Message, msg_id: &str, cli_msg_id: &str) -> bool {
+    let same = |id: &str, want: &str| !want.is_empty() && want != "0" && id == want;
+    same(&m.msg_id, msg_id) || same(&m.cli_msg_id, cli_msg_id)
 }
 
 /// Phạm vi byte của "từ" quanh vị trí `ix` (tách theo khoảng trắng / dấu câu).

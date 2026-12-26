@@ -20,9 +20,13 @@ const PORT_TRIES: u16 = 50;
 static CHILD: Mutex<Option<Child>> = Mutex::new(None);
 /// `locord-server` (backend Lotus Chat) do app khởi động.
 static LOTUS_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+/// `telecord-server` (backend Telegram) do app khởi động.
+static TELEGRAM_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 
 /// Cổng mặc định của locord-server (backend Lotus Chat).
 pub const LOTUS_DEFAULT_PORT: u16 = 3003;
+/// Cổng mặc định của telecord-server (backend Telegram).
+pub const TELEGRAM_DEFAULT_PORT: u16 = 3004;
 
 /// Thư mục dữ liệu của backend (DB, log, server.port).
 pub fn data_dir() -> PathBuf {
@@ -84,7 +88,7 @@ pub fn ensure_server() -> Option<Result<String, String>> {
         return None;
     }
     let Some(server) = bundled_server() else {
-        return dev_server("zca-server", DEFAULT_PORT);
+        return dev_server("zca-server", DEFAULT_PORT, true);
     };
     let dir = data_dir();
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -141,19 +145,36 @@ pub fn ensure_server() -> Option<Result<String, String>> {
 /// Backend Lotus Chat: `locord-server` đi kèm (cạnh file chạy) → bảo đảm nó đang chạy và trả base_url.
 /// `None` = không có server đi kèm (bản dev: run.sh lo) → dùng base_url mặc định.
 pub fn ensure_lotus_server() -> Option<Result<String, String>> {
+    ensure_side_server("locord-server", LOTUS_DEFAULT_PORT, "ZACORD_LOTUS_PORT", "lotus-server.log", &LOTUS_CHILD)
+}
+
+/// Backend Telegram: `telecord-server` đi kèm — như [`ensure_lotus_server`].
+pub fn ensure_telegram_server() -> Option<Result<String, String>> {
+    ensure_side_server("telecord-server", TELEGRAM_DEFAULT_PORT, "ZACORD_TELEGRAM_PORT", "telegram-server.log", &TELEGRAM_CHILD)
+}
+
+/// Một backend phụ đi kèm app (`locord-server`, `telecord-server`): đang chạy sẵn ở cổng gốc → dùng lại; không
+/// thì khởi động ở cổng trống đầu tiên từ cổng gốc (biến `port_env` để đổi), log vào thư mục dữ liệu.
+fn ensure_side_server(
+    name: &str,
+    default_port: u16,
+    port_env: &str,
+    log_name: &str,
+    slot: &Mutex<Option<Child>>,
+) -> Option<Result<String, String>> {
     if std::env::var_os("ZACORD_NO_SPAWN").is_some() {
         return None;
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    let name = crate::platform::exe_name("locord-server");
-    let Some(server) = [dir.join(&name), dir.join("../Resources").join(&name)]
+    let file = crate::platform::exe_name(name);
+    let Some(server) = [dir.join(&file), dir.join("../Resources").join(&file)]
         .into_iter()
         .find(|p| crate::platform::is_executable(p))
     else {
-        return dev_server("locord-server", LOTUS_DEFAULT_PORT);
+        return dev_server(name, default_port, false);
     };
-    let base: u16 = std::env::var("ZACORD_LOTUS_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(LOTUS_DEFAULT_PORT);
+    let base: u16 = std::env::var(port_env).ok().and_then(|p| p.parse().ok()).unwrap_or(default_port);
     // Đang chạy sẵn (lần chạy trước / cửa sổ khác) → dùng lại.
     if healthy(base) {
         return Some(Ok(format!("http://127.0.0.1:{base}")));
@@ -164,9 +185,9 @@ pub fn ensure_lotus_server() -> Option<Result<String, String>> {
         if !port_free(port) {
             continue;
         }
-        let log = match std::fs::File::create(data.join("lotus-server.log")) {
+        let log = match std::fs::File::create(data.join(log_name)) {
             Ok(f) => f,
-            Err(e) => return Some(Err(format!("Không ghi được log locord-server: {e}"))),
+            Err(e) => return Some(Err(format!("Không ghi được log {name}: {e}"))),
         };
         let mut command = Command::new(&server);
         command.arg("--port").arg(port.to_string()).current_dir(&data).stdin(Stdio::null());
@@ -178,24 +199,24 @@ pub fn ensure_lotus_server() -> Option<Result<String, String>> {
             Ok(c) => c,
             Err(e) => return Some(Err(format!("Không chạy được {}: {e}", server.display()))),
         };
-        let started = Instant::now();
-        while !healthy(port) && child.try_wait().ok().flatten().is_none() && started.elapsed() < Duration::from_secs(15) {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        if healthy(port) {
-            *LOTUS_CHILD.lock().unwrap() = Some(child);
+        // Không chờ server sẵn sàng: việc đó để client làm ở luồng nền (ZcaClient::wait_ready), cửa sổ mở ngay. Chỉ nán
+        // lại một nhịp để biết server có thoát liền không (cổng vừa bị giành) → thử cổng kế.
+        std::thread::sleep(Duration::from_millis(100));
+        if child.try_wait().ok().flatten().is_none() {
+            *slot.lock().unwrap() = Some(child);
             return Some(Ok(format!("http://127.0.0.1:{port}")));
         }
-        let _ = child.kill();
     }
-    Some(Err("locord-server không khởi động được".into()))
+    Some(Err(format!("{name} không khởi động được")))
 }
 
 /// Bản dev (`cargo run` không tham số, không có server đi kèm): dùng server đã build trong repo, giống
-/// run.sh — `zca-server` chạy từ gốc zca-rs (DB `./data/zca.db`) ở :29467, `locord-server` ở :3003. Đang
+/// run.sh — `zca-server` chạy từ gốc zca-rs (DB `./data/zca.db`) ở :29467, `locord-server` ở :3003,
+/// `telecord-server` ở :3004. Đang
 /// chạy sẵn → dùng lại; không thì khởi động (log ở /tmp/zacord-server.log, /tmp/locord-server.log) và để
 /// nó chạy tiếp sau khi app thoát, như run.sh. Chưa build server → `None` (dùng URL mặc định).
-fn dev_server(name: &str, port: u16) -> Option<Result<String, String>> {
+/// `wait` = chờ server trả lời rồi mới về (Lotus / Telegram: không chờ, xem `ensure_side_server`).
+fn dev_server(name: &str, port: u16, wait: bool) -> Option<Result<String, String>> {
     if !cfg!(debug_assertions) {
         return None;
     }
@@ -225,6 +246,9 @@ fn dev_server(name: &str, port: u16) -> Option<Result<String, String>> {
         Ok(c) => c,
         Err(e) => return Some(Err(format!("Không chạy được {}: {e}", server.display()))),
     };
+    if !wait {
+        return Some(Ok(url));
+    }
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(30) {
         if healthy(port) {
@@ -241,9 +265,11 @@ fn dev_server(name: &str, port: u16) -> Option<Result<String, String>> {
 
 /// Tắt server do app khởi động (gọi khi app thoát).
 pub fn shutdown() {
-    if let Some(mut child) = LOTUS_CHILD.lock().unwrap().take() {
-        let _ = child.kill();
-        let _ = child.wait();
+    for slot in [&LOTUS_CHILD, &TELEGRAM_CHILD] {
+        if let Some(mut child) = slot.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
     if let Some(mut child) = CHILD.lock().unwrap().take() {
         let _ = child.kill();

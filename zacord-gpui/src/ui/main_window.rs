@@ -3,11 +3,15 @@
 // MainWindow — cửa sổ chính Zacord: guild rail + sidebar hội thoại + khu chat + sidebar thông tin
 // (layout kiểu Discord). Nối mọi sự kiện: chọn hội thoại, realtime SSE, ghim, dialog modal…
 //
-// Hai tài khoản chạy SONG SONG: Zalo (zca-server) và Lotus Chat (locord-server). Mỗi tài khoản có bộ
-// client + danh sách hội thoại + khu chat + sidebar phải + ô tìm kiếm + hộp thư riêng. Các trường
-// `client`, `conv_list`, `chat`… của MainWindow luôn là tài khoản ĐANG HIỆN; tài khoản còn lại nằm ở
-// `other`. Bấm icon trên rail → `switch_account` hoán đổi hai bộ. Sự kiện / callback bất đồng bộ của
-// một tài khoản luôn chạy qua `with_account` để áp vào đúng bộ của nó dù tài khoản đó đang ẩn.
+// Các tài khoản (kênh chat) chạy SONG SONG: Zalo (zca-server), Lotus Chat (locord-server) và Telegram
+// (telecord-server). Mỗi tài khoản có bộ client + danh sách hội thoại + khu chat + sidebar phải + ô tìm kiếm
+// + hộp thư riêng. Các trường `client`, `conv_list`, `chat`… của MainWindow luôn là tài khoản ĐANG DÙNG; các
+// tài khoản còn lại nằm ở `others`. Bấm icon trên rail → `switch_account` hoán đổi bộ đang dùng với bộ của
+// tài khoản được chọn. Sự kiện / callback bất đồng bộ của một tài khoản luôn chạy qua `with_account` để áp
+// vào đúng bộ của nó dù tài khoản đó đang ẩn.
+//
+// Chia đôi màn hình: hai khung cạnh nhau, mỗi khung một tài khoản (`split_panes`). Bấm vào kênh thứ ba trên
+// rail → kênh đó thế chỗ kênh của khung ĐANG DÙNG; khung kia giữ nguyên.
 //
 // Bố cục:  [rail 72] [sidebar ↔] | [ header trải full ]
 //                                | [ chat      ↔ info ]
@@ -60,7 +64,7 @@ const SPLIT_MIN_CHAT: f32 = 320.0;
 /// Kéo vách ngăn sidebar trái / sidebar phải.
 struct DragSidebar;
 struct DragInfo;
-/// Chia đôi màn hình: kéo vách danh sách | chat của khung 0 (Zalo) / 1 (Lotus).
+/// Chia đôi màn hình: kéo vách danh sách | chat của khung 0 (trái) / 1 (phải).
 struct DragSplitList(usize);
 /// Chia đôi màn hình: kéo vách giữa hai khung.
 struct DragSplitMid;
@@ -73,8 +77,8 @@ struct ModalEntry {
     _subscription: Subscription,
 }
 
-/// Bộ thành phần của MỘT tài khoản (Zalo hoặc Lotus Chat). Tài khoản đang hiện nằm trực tiếp trong
-/// các trường cùng tên của `MainWindow`; tài khoản kia nằm trong `MainWindow::other`.
+/// Bộ thành phần của MỘT tài khoản (Zalo, Lotus Chat hoặc Telegram). Tài khoản đang dùng nằm trực tiếp trong
+/// các trường cùng tên của `MainWindow`; các tài khoản khác nằm trong `MainWindow::others`.
 struct AccountSlot {
     client: ZcaClient,
     conv_list: Entity<ConversationList>,
@@ -91,8 +95,8 @@ struct AccountSlot {
 }
 
 pub struct MainWindow {
-    /// Tài khoản KHÔNG đang hiện (xem `switch_account`).
-    other: AccountSlot,
+    /// Các tài khoản KHÔNG đang dùng (xem `switch_account`).
+    others: Vec<AccountSlot>,
     /// Tài khoản người dùng đang xem (khác `kind()` khi đang ở trong `with_account` của tài khoản ẩn).
     visible: AccountKind,
     /// Tài khoản đang hiện đã đăng nhập (realtime đang chạy).
@@ -117,9 +121,16 @@ pub struct MainWindow {
     compact: bool,                             // khung hẹp (tính ở lần render gần nhất) → sidebar phải dạng popup
     info_overlay_open: bool,                   // popup sidebar phải đang mở (chỉ dùng ở chế độ hẹp)
     sidebar_w: f32,
-    /// Chế độ chia đôi màn hình: Zalo | Lotus Chat cạnh nhau (khi cả hai đã đăng nhập + cửa sổ đủ rộng).
+    /// Chế độ chia đôi màn hình: hai kênh chat cạnh nhau (khi cả hai đã đăng nhập + cửa sổ đủ rộng).
     split: bool,
-    /// Chia đôi: bề rộng danh sách hội thoại của [Zalo, Lotus] + tỉ lệ bề rộng khung Zalo (0..1).
+    /// Chia đôi: kênh của khung [trái, phải]. Kênh đang dùng luôn là một trong hai (xem `normalize_split`).
+    split_panes: [AccountKind; 2],
+    /// Người dùng đã tự chuyển kênh trong lần chạy này. Chưa thì hai khung luôn bám bố cục đã lưu (lúc khởi động các
+    /// kênh đăng nhập xong lần lượt, khung tạm nhường chỗ rồi trở về đúng kênh).
+    split_touched: bool,
+    /// Lần vẽ gần nhất có đang chia đôi không (rail đánh dấu kênh của khung còn lại).
+    split_shown: bool,
+    /// Chia đôi: bề rộng danh sách hội thoại của khung [trái, phải] + tỉ lệ bề rộng khung trái (0..1).
     split_list_w: [f32; 2],
     split_ratio: f32,
     info_w: f32,
@@ -130,13 +141,13 @@ pub struct MainWindow {
     refresh_scheduled: bool, // debounce tải lại danh sách hội thoại
     pin_timer_started: bool,
     auto_opened: bool,
-    home_icon: Arc<Image>,
-    lotus_icon: Arc<Image>,
+    /// Logo lớn của từng dịch vụ (khung mời đăng nhập), theo `AccountKind::index`.
+    logo_icons: [Arc<Image>; 3],
     /// Logo dịch vụ nhỏ ở góc avatar tài khoản trên rail, vẽ sẵn đúng cỡ (thu nhỏ ảnh lớn lúc vẽ → mờ):
-    /// `[Zalo, Lotus][1x, 2x]`.
-    badge_icons: [[Arc<Image>; 2]; 2],
-    /// Logo dịch vụ cỡ ô rail (44px) khi chưa có avatar tài khoản: `[Zalo, Lotus][1x, 2x]`.
-    tile_icons: [[Arc<Image>; 2]; 2],
+    /// `[Zalo, Lotus, Telegram][1x, 2x]`.
+    badge_icons: [[Arc<Image>; 2]; 3],
+    /// Logo dịch vụ cỡ ô rail (44px) khi chưa có avatar tài khoản: `[Zalo, Lotus, Telegram][1x, 2x]`.
+    tile_icons: [[Arc<Image>; 2]; 3],
     /// Hệ số phóng của màn hình (đo lúc vẽ) → chọn bản logo 1x / 2x.
     scale_factor: f32,
     /// Menu chuột phải của một thư mục trên rail: (id thư mục, vị trí).
@@ -157,12 +168,15 @@ pub struct MainWindow {
 }
 
 impl MainWindow {
-    pub fn new(base_url: String, lotus_url: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(base_url: String, lotus_url: String, telegram_url: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.set_global(ModalHost(cx.weak_entity()));
 
         let mut subscriptions = Vec::new();
         let zalo = Self::build_account(ZcaClient::new(base_url), &mut subscriptions, cx);
-        let other = Self::build_account(ZcaClient::with_kind(AccountKind::Lotus, lotus_url), &mut subscriptions, cx);
+        let others = vec![
+            Self::build_account(ZcaClient::with_kind(AccountKind::Lotus, lotus_url), &mut subscriptions, cx),
+            Self::build_account(ZcaClient::with_kind(AccountKind::Telegram, telegram_url), &mut subscriptions, cx),
+        ];
         let AccountSlot { client, conv_list, chat, info_panel, search, inbox, .. } = zalo;
 
         let player = audio_player::init(cx);
@@ -174,9 +188,9 @@ impl MainWindow {
             cx.spawn_in(window, async move |this, cx| {
                 use futures::StreamExt;
                 while let Some(tag) = clicks.next().await {
-                    // Thông báo của Lotus Chat mang tiền tố "lotus:" → chuyển sang tài khoản đó trước.
-                    let (kind, tag) = match tag.strip_prefix("lotus:") {
-                        Some(rest) => (AccountKind::Lotus, rest.to_string()),
+                    // Thông báo của kênh khác Zalo mang tiền tố "lotus:" / "telegram:" → chuyển sang tài khoản đó trước.
+                    let (kind, tag) = match tag.split_once(':').and_then(|(slug, rest)| Some((AccountKind::from_slug(slug)?, rest))) {
+                        Some((kind, rest)) => (kind, rest.to_string()),
                         None => (AccountKind::Zalo, tag),
                     };
                     let target = match tag.as_str() {
@@ -192,6 +206,19 @@ impl MainWindow {
                         }
                     });
                     if ok.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        // Lota không nhận / không sửa được lịch hẹn Telegram → báo nhỏ ở danh sách đang xem.
+        if let Some(mut notes) = crate::bridge::lota_mirror::take_report_receiver() {
+            cx.spawn(async move |this, cx| {
+                while let Some(note) = notes.next().await {
+                    let shown = this.update(cx, |this: &mut Self, cx| this.conv_list.update(cx, |list, cx| list.show_toast(note, true, cx)));
+                    if shown.is_err() {
                         break;
                     }
                 }
@@ -217,8 +244,9 @@ impl MainWindow {
             cx.observe(&player, |_, _, cx| cx.notify()),
         ]);
 
+        let png = |bytes: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()));
         let this = MainWindow {
-            other,
+            others,
             visible: AccountKind::Zalo,
             logged_in: false,
             login_dialog: None,
@@ -245,6 +273,9 @@ impl MainWindow {
             info_overlay_open: false,
             sidebar_w: settings::get_f32("sidebarWidth", 240.0).clamp(180.0, 600.0),
             split: settings::get_bool("splitView", false),
+            split_panes: Self::load_split_panes(),
+            split_touched: false,
+            split_shown: false,
             split_list_w: [
                 settings::get_f32("splitListW.zalo", 270.0).clamp(160.0, 600.0),
                 settings::get_f32("splitListW.lotus", 270.0).clamp(160.0, 600.0),
@@ -257,50 +288,40 @@ impl MainWindow {
             refresh_scheduled: false,
             pin_timer_started: false,
             auto_opened: false,
-            home_icon: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("../../assets/zalo-logo.png").to_vec(),
-            )),
-            badge_icons: {
-                let png = |bytes: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()));
-                [
-                    [png(include_bytes!("../../assets/zalo-badge-22.png")), png(include_bytes!("../../assets/zalo-badge-44.png"))],
-                    [
-                        png(include_bytes!("../../assets/lotus-chat-badge-22.png")),
-                        png(include_bytes!("../../assets/lotus-chat-badge-44.png")),
-                    ],
-                ]
-            },
-            tile_icons: {
-                let png = |bytes: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()));
-                [
-                    [png(include_bytes!("../../assets/zalo-tile-44.png")), png(include_bytes!("../../assets/zalo-tile-88.png"))],
-                    [
-                        png(include_bytes!("../../assets/lotus-chat-tile-44.png")),
-                        png(include_bytes!("../../assets/lotus-chat-tile-88.png")),
-                    ],
-                ]
-            },
+            logo_icons: [
+                png(include_bytes!("../../assets/zalo-logo.png")),
+                png(include_bytes!("../../assets/lotus-chat-logo.png")),
+                png(include_bytes!("../../assets/telegram-logo.png")),
+            ],
+            badge_icons: [
+                [png(include_bytes!("../../assets/zalo-badge-22.png")), png(include_bytes!("../../assets/zalo-badge-44.png"))],
+                [png(include_bytes!("../../assets/lotus-chat-badge-22.png")), png(include_bytes!("../../assets/lotus-chat-badge-44.png"))],
+                [png(include_bytes!("../../assets/telegram-badge-22.png")), png(include_bytes!("../../assets/telegram-badge-44.png"))],
+            ],
+            tile_icons: [
+                [png(include_bytes!("../../assets/zalo-tile-44.png")), png(include_bytes!("../../assets/zalo-tile-88.png"))],
+                [png(include_bytes!("../../assets/lotus-chat-tile-44.png")), png(include_bytes!("../../assets/lotus-chat-tile-88.png"))],
+                [png(include_bytes!("../../assets/telegram-tile-44.png")), png(include_bytes!("../../assets/telegram-tile-88.png"))],
+            ],
             scale_factor: 1.0,
-            lotus_icon: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("../../assets/lotus-chat-logo.png").to_vec(),
-            )),
             rail_menu: None,
             focus_handle: cx.focus_handle(),
             bounds_gen: 0,
             _subscriptions: subscriptions,
         };
         // Sau khi cửa sổ đã dựng: thử auto-login bằng phiên đã lưu. Zalo (tài khoản mặc định) chưa có
-        // phiên → hiện QR; Lotus Chat chưa có phiên → chờ người dùng bấm icon Lotus trên rail.
+        // phiên → hiện QR; Lotus Chat / Telegram chưa có phiên → chờ người dùng bấm icon của nó trên rail.
         cx.defer(|cx| {
             if let Some(main) = cx.try_global::<ModalHost>().and_then(|h| h.0.upgrade()) {
                 main.update(cx, |this, cx| {
-                    this.with_account(AccountKind::Zalo, cx, |this, cx| this.try_auto_login(true, cx));
-                    this.with_account(AccountKind::Lotus, cx, |this, cx| this.try_auto_login(false, cx));
-                    // Dev: `ZACORD_ACCOUNT=lotus` mở sẵn tài khoản Lotus Chat.
-                    if std::env::var("ZACORD_ACCOUNT").is_ok_and(|v| v.eq_ignore_ascii_case("lotus")) {
-                        this.switch_account(AccountKind::Lotus, cx);
+                    this.restore_split_account();
+                    for kind in AccountKind::ALL {
+                        this.with_account(kind, cx, |this, cx| this.try_auto_login(kind == AccountKind::Zalo, cx));
+                    }
+                    // Dev: `ZACORD_ACCOUNT=lotus|telegram` mở sẵn tài khoản đó.
+                    let wanted = std::env::var("ZACORD_ACCOUNT").ok().and_then(|v| AccountKind::from_slug(&v.to_lowercase()));
+                    if let Some(kind) = wanted.filter(|k| *k != AccountKind::Zalo) {
+                        this.switch_account(kind, cx);
                     }
                 });
             }
@@ -338,7 +359,7 @@ impl MainWindow {
     /// Đăng xuất tài khoản (đang ở vị trí "hiện" — gọi qua `with_account`): server ngắt phiên (không tự nối
     /// lại), app quên phiên đã lưu và chỉ dọn phần đang HIỂN THỊ (danh sách / khu chat / sidebar phải).
     /// Dữ liệu không bị xoá: tin nhắn ở DB server (theo uid tài khoản), media đã lưu, cấu hình local —
-    /// đăng nhập lại cùng tài khoản là dùng tiếp. Tài khoản kia không bị ảnh hưởng.
+    /// đăng nhập lại cùng tài khoản là dùng tiếp. Các tài khoản khác không bị ảnh hưởng.
     fn logout(&mut self, cx: &mut Context<Self>) {
         let kind = self.kind();
         let client = self.client.clone();
@@ -350,6 +371,10 @@ impl MainWindow {
         });
         settings::set(&self.client.setting_key("sessionId"), String::new().into());
         self.logged_in = false;
+        crate::bridge::client::set_signed_in(&self.client, false);
+        if kind == AccountKind::Lotus {
+            crate::bridge::lota_mirror::set_lotus(None);
+        }
         self.chat.update(cx, |chat, cx| chat.close_thread(cx));
         self.conv_list.update(cx, |list, cx| list.reset_session(cx));
         self.info_panel_ready = false;
@@ -412,9 +437,9 @@ impl MainWindow {
         self.client.kind()
     }
 
-    /// Hoán đổi tài khoản đang hiện với tài khoản trong `other`.
-    fn swap_account(&mut self) {
-        let o = &mut self.other;
+    /// Hoán đổi tài khoản đang dùng với tài khoản `kind` trong `others` (không làm gì nếu `kind` đang dùng).
+    fn swap_account(&mut self, kind: AccountKind) {
+        let Some(o) = self.others.iter_mut().find(|o| o.client.kind() == kind) else { return };
         std::mem::swap(&mut self.client, &mut o.client);
         std::mem::swap(&mut self.conv_list, &mut o.conv_list);
         std::mem::swap(&mut self.chat, &mut o.chat);
@@ -429,7 +454,17 @@ impl MainWindow {
         std::mem::swap(&mut self.login_dialog, &mut o.login_dialog);
     }
 
-    /// Chạy `f` với tài khoản `kind` tạm thời ở vị trí "đang hiện" (không đổi gì trên màn hình): mọi
+    /// Bộ thành phần của tài khoản `kind` khi nó KHÔNG phải tài khoản đang dùng.
+    fn slot(&self, kind: AccountKind) -> Option<&AccountSlot> {
+        self.others.iter().find(|o| o.client.kind() == kind)
+    }
+
+    /// Tài khoản `kind` đã đăng nhập chưa (dù đang dùng hay đang ẩn).
+    fn is_logged_in(&self, kind: AccountKind) -> bool {
+        if self.kind() == kind { self.logged_in } else { self.slot(kind).is_some_and(|o| o.logged_in) }
+    }
+
+    /// Chạy `f` với tài khoản `kind` tạm thời ở vị trí "đang dùng" (không đổi gì trên màn hình): mọi
     /// `self.client` / `self.conv_list`… trong `f` trỏ vào đúng tài khoản đó.
     fn with_account<R>(
         &mut self,
@@ -437,15 +472,21 @@ impl MainWindow {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Self, &mut Context<Self>) -> R,
     ) -> R {
-        if self.kind() == kind {
+        let current = self.kind();
+        if current == kind {
             return f(self, cx);
         }
-        let focus = self.pending_focus.take();
-        self.swap_account();
+        let (focus, visible) = (self.pending_focus.take(), self.visible);
+        self.swap_account(kind);
         let result = f(self, cx);
-        self.swap_account();
-        // Việc của tài khoản ẩn không được giành focus của tài khoản đang hiện.
-        self.pending_focus = focus;
+        if self.visible != visible {
+            // `f` đã chuyển người dùng sang tài khoản khác (activate_pane) → ở lại tài khoản đó.
+            self.swap_account(self.visible);
+        } else {
+            self.swap_account(current);
+            // Việc của tài khoản ẩn không được giành focus của tài khoản đang dùng.
+            self.pending_focus = focus;
+        }
         result
     }
 
@@ -469,49 +510,48 @@ impl MainWindow {
     /// Các kênh chat đã đăng nhập (tài khoản đang xem trước) — cho Hộp thư đến / Lịch / Ví QR gộp dữ liệu.
     /// Chưa kênh nào đăng nhập → vẫn trả tài khoản đang xem.
     fn account_refs(&self) -> Vec<super::AccountRef> {
-        let mut out = Vec::new();
-        if self.logged_in {
-            out.push(super::AccountRef { kind: self.kind(), client: self.client.clone(), conv_list: self.conv_list.clone() });
-        }
-        if self.other.logged_in {
-            out.push(super::AccountRef {
-                kind: self.other.client.kind(),
-                client: self.other.client.clone(),
-                conv_list: self.other.conv_list.clone(),
-            });
-        }
+        let current = super::AccountRef { kind: self.kind(), client: self.client.clone(), conv_list: self.conv_list.clone() };
+        let mut out: Vec<super::AccountRef> = self.logged_in.then(|| current.clone()).into_iter().collect();
+        out.extend(self.others.iter().filter(|o| o.logged_in).map(|o| super::AccountRef {
+            kind: o.client.kind(),
+            client: o.client.clone(),
+            conv_list: o.conv_list.clone(),
+        }));
+        // `others` đổi thứ tự mỗi lần chuyển tài khoản → xếp theo thứ tự kênh cố định (sau tài khoản đang xem).
+        let first = usize::from(self.logged_in);
+        out[first..].sort_by_key(|a| a.kind.index());
         if out.is_empty() {
-            out.push(super::AccountRef { kind: self.kind(), client: self.client.clone(), conv_list: self.conv_list.clone() });
+            out.push(current);
         }
         out
     }
 
     /// Bộ đếm Hộp thư đến của các kênh đã đăng nhập (cùng thứ tự `account_refs`).
     fn inbox_notifiers(&self) -> Vec<Entity<super::inbox_notifier::InboxNotifier>> {
-        let mut out = Vec::new();
+        let mut out: Vec<(usize, Entity<super::inbox_notifier::InboxNotifier>)> = Vec::new();
         if self.logged_in {
-            out.push(self.inbox.clone());
+            out.push((0, self.inbox.clone()));
         }
-        if self.other.logged_in {
-            out.push(self.other.inbox.clone());
-        }
+        out.extend(self.others.iter().filter(|o| o.logged_in).map(|o| (1 + o.client.kind().index(), o.inbox.clone())));
+        out.sort_by_key(|n| n.0);
         if out.is_empty() {
-            out.push(self.inbox.clone());
+            out.push((0, self.inbox.clone()));
         }
-        out
+        out.into_iter().map(|n| n.1).collect()
     }
 
     fn account_list(&self, kind: AccountKind) -> &Entity<ConversationList> {
-        if self.kind() == kind { &self.conv_list } else { &self.other.conv_list }
+        self.slot(kind).map(|o| &o.conv_list).unwrap_or(&self.conv_list)
     }
 
     /// Bấm icon tài khoản trên rail: hiện tài khoản đó (danh sách "tất cả hội thoại"); chưa đăng nhập →
-    /// mở hộp đăng nhập.
+    /// mở hộp đăng nhập. Đang chia đôi mà kênh này chưa nằm ở khung nào → nó thế chỗ kênh của khung đang dùng.
     fn switch_account(&mut self, kind: AccountKind, cx: &mut Context<Self>) {
         if self.kind() != kind {
             // Dialog đang mở thuộc tài khoản cũ (đăng nhập, hồ sơ…) → đóng trước khi đổi.
             self.close_all_modals(cx);
-            self.swap_account();
+            self.place_in_split(kind);
+            self.swap_account(kind);
             self.visible = kind;
             self.rail_menu = None;
             self.info_overlay_open = false;
@@ -523,12 +563,62 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Đang chia đôi màn hình: người dùng bật + cả hai tài khoản đã đăng nhập + cửa sổ đủ rộng.
-    fn split_active(&self, viewport_w: f32) -> bool {
-        self.split && self.logged_in && self.other.logged_in && viewport_w >= SPLIT_MIN_W
+    // ---- chia đôi màn hình -----------------------------------------------------------------
+
+    fn load_split_panes() -> [AccountKind; 2] {
+        let saved = settings::get_str("splitPanes");
+        let mut kinds = saved.split(',').filter_map(AccountKind::from_slug);
+        match (kinds.next(), kinds.next()) {
+            (Some(a), Some(b)) if a != b => [a, b],
+            _ => [AccountKind::Zalo, AccountKind::Lotus],
+        }
     }
 
-    /// Chia đôi: (bề rộng sau rail, bề rộng khung Zalo bên trái) theo tỉ lệ đã lưu.
+    /// Khởi động khi bố cục đã lưu không có Zalo (vd Lotus | Telegram): dùng luôn kênh của khung trái nếu nó có
+    /// phiên đã lưu, để hai khung hiện đúng như lần trước.
+    fn restore_split_account(&mut self) {
+        // Đọc lại cấu hình: lần vẽ đầu tiên có thể đã chỉnh `split_panes` theo Zalo.
+        let saved = Self::load_split_panes();
+        let kind = saved[0];
+        if self.split && !saved.contains(&self.visible) && !settings::get_str(&kind.setting_key("sessionId")).is_empty() {
+            self.swap_account(kind);
+            self.visible = kind;
+        }
+    }
+
+    /// Sắp chuyển sang kênh `kind`: nếu nó chưa nằm ở khung nào thì thế chỗ kênh ĐANG DÙNG (khung kia giữ
+    /// nguyên). Gọi TRƯỚC khi hoán đổi tài khoản.
+    fn place_in_split(&mut self, kind: AccountKind) {
+        self.split_touched = true;
+        // `visible` chứ không phải `kind()`: có thể đang ở trong `with_account` của tài khoản ẩn.
+        let panes = panes_with(self.split_panes, self.visible, kind);
+        if panes != self.split_panes {
+            self.split_panes = panes;
+            // Chỉ lưu khi NGƯỜI DÙNG đổi kênh của khung; khung tạm nhường chỗ (`normalize_split`) thì không.
+            settings::set("splitPanes", format!("{},{}", panes[0].slug(), panes[1].slug()).into());
+        }
+    }
+
+    /// Kênh của khung còn lại (không phải khung đang dùng).
+    fn other_pane(&self) -> AccountKind {
+        let current = self.kind();
+        if self.split_panes[0] == current { self.split_panes[1] } else { self.split_panes[0] }
+    }
+
+    /// Giữ cho hai khung hợp lệ: kênh đang dùng luôn nằm ở một khung; khung còn lại chưa đăng nhập mà có kênh
+    /// khác đã đăng nhập thì nhường chỗ cho kênh đó (vd đăng xuất Lotus khi đang chia đôi Zalo | Lotus và đã
+    /// đăng nhập Telegram → Zalo | Telegram).
+    fn normalize_split(&mut self) {
+        let base = if self.split_touched { self.split_panes } else { Self::load_split_panes() };
+        self.split_panes = normalized_panes(base, self.kind(), |k| self.is_logged_in(k));
+    }
+
+    /// Đang chia đôi màn hình: người dùng bật + kênh của cả hai khung đã đăng nhập + cửa sổ đủ rộng.
+    fn split_active(&self, viewport_w: f32) -> bool {
+        self.split && self.logged_in && self.is_logged_in(self.other_pane()) && viewport_w >= SPLIT_MIN_W
+    }
+
+    /// Chia đôi: (bề rộng sau rail, bề rộng khung bên trái) theo tỉ lệ đã lưu.
     fn split_geometry(&self, viewport_w: f32) -> (f32, f32) {
         let avail = viewport_w - RAIL_W;
         (avail, (avail * self.split_ratio).round())
@@ -541,11 +631,15 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Chia đôi: bấm vào khung của tài khoản nào thì khung đó thành "đang dùng" (tìm kiếm, Ctrl+F, rail,
-    /// sidebar phải… áp vào tài khoản đó). Không đóng dialog / không giành focus như `switch_account`.
+    /// Chuyển sang tài khoản `kind` mà không đóng dialog / không giành focus như `switch_account`: bấm vào
+    /// khung của tài khoản đó khi chia đôi (khung đó thành "đang dùng": tìm kiếm, Ctrl+F, rail, sidebar phải…
+    /// áp vào nó), hoặc mở một mục của tài khoản đó từ Hộp thư đến / Lịch / ô tìm kiếm.
     fn activate_pane(&mut self, kind: AccountKind, cx: &mut Context<Self>) {
-        if self.kind() != kind {
-            self.swap_account();
+        if self.visible != kind || self.kind() != kind {
+            if self.visible != kind {
+                self.place_in_split(kind);
+            }
+            self.swap_account(kind);
             self.visible = kind;
             self.rail_menu = None;
             self.info_overlay_open = false;
@@ -553,23 +647,22 @@ impl MainWindow {
         }
     }
 
-    /// Hai khung cạnh nhau: Zalo bên trái, Lotus Chat bên phải — mỗi khung [danh sách | header + chat].
+    /// Hai khung cạnh nhau theo `split_panes` — mỗi khung [danh sách | header + chat] của một kênh chat.
     /// Khung đang dùng có vạch màu dịch vụ ở trên; sidebar phải (nếu bật) nổi trong khung đang dùng.
     fn render_split_panes(&mut self, viewport_w: f32, show_overlay: bool, overlay_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let (avail, left_w) = self.split_geometry(viewport_w);
         let mut row = div().flex_1().min_w_0().h_full().flex();
-        for (ix, kind) in [AccountKind::Zalo, AccountKind::Lotus].into_iter().enumerate() {
+        for (ix, kind) in self.split_panes.into_iter().enumerate() {
             // Cửa sổ thu nhỏ → danh sách co lại cho khung chat còn tối thiểu 240px.
             let pane_w = if ix == 0 { left_w } else { avail - left_w - HANDLE_W };
             let list_w = self.split_list_w[ix].min((pane_w - HANDLE_W - 240.0).max(160.0));
             let active = kind == self.kind();
-            let (list, chat, info) = if active {
-                (self.conv_list.clone(), self.chat.clone(), self.info_panel.clone())
-            } else {
-                (self.other.conv_list.clone(), self.other.chat.clone(), self.other.info_panel.clone())
+            let (list, chat, info) = match self.slot(kind) {
+                Some(o) => (o.conv_list.clone(), o.chat.clone(), o.info_panel.clone()),
+                None => (self.conv_list.clone(), self.chat.clone(), self.info_panel.clone()),
             };
             let header = chat.update(cx, |chat, cx| chat.render_header(cx));
-            let accent = if kind == AccountKind::Zalo { 0x0068ff } else { 0x8e2a8e };
+            let accent = kind.accent();
             let overlay = (active && show_overlay).then(|| {
                 div()
                     .absolute()
@@ -751,6 +844,7 @@ impl MainWindow {
         self.api_for(
             cx,
             move || {
+                client.wait_ready();
                 // Phiên có thể đã được server auto-reconnect sẵn → kiểm tra trạng thái trước;
                 // chưa live → thử reconnect bằng credentials đã lưu.
                 match client.session_status(&saved) {
@@ -801,6 +895,10 @@ impl MainWindow {
     fn on_logged_in(&mut self, cx: &mut Context<Self>) {
         let first_login = !self.logged_in;
         self.logged_in = true;
+        crate::bridge::client::set_signed_in(&self.client, true);
+        if self.client.is_lotus() {
+            crate::bridge::lota_mirror::set_lotus(Some(self.client.clone()));
+        }
         cx.notify();
         // Lần đăng nhập ĐẦU TIÊN trên máy này → baseline tất cả đã đọc (tránh hiện unread tràn lan).
         let baselined = self.client.setting_key("baselined");
@@ -1064,8 +1162,8 @@ impl MainWindow {
                 let sub = other.strip_prefix("convmenu:").unwrap_or("").to_string();
                 self.conv_list.update(cx, |list, cx| list.debug_open_menu(&sub, cx));
             }
-            // picker:emoji|sticker|gif — mở bảng chọn; plus — menu [+]; attach:<path>,… — khay file chờ gửi.
-            other if other.starts_with("picker:") || other.starts_with("attach:") || other == "plus" => {
+            // picker:emoji|sticker|gif — mở bảng chọn; plus — menu [+]; pins — danh sách tin ghim; pin-jump — nhảy tới tin ghim cuối; attach:<path>,… — khay file chờ gửi.
+            other if other.starts_with("picker:") || other.starts_with("attach:") || other == "plus" || other == "pins" || other == "pin-jump" => {
                 let what = other.to_string();
                 self.chat.update(cx, |chat, cx| chat.debug_open(&what, cx));
             }
@@ -1134,6 +1232,20 @@ impl MainWindow {
             this.conv_list.update(cx, |list, cx| list.sync_pinned(ids.into_iter().collect::<HashSet<_>>(), cx));
             this.sync_pin_button(cx);
         });
+        self.reconcile_folders(cx);
+    }
+
+    /// Telegram: thư mục chat đặt trên Telegram (Cài đặt → Thư mục chat) → thư mục trên rail. Chạy cùng nhịp
+    /// đồng bộ ghim (lúc đăng nhập, định kỳ, và khi máy chủ báo thư mục đổi).
+    fn reconcile_folders(&mut self, cx: &mut Context<Self>) {
+        if self.client.kind() != AccountKind::Telegram {
+            return;
+        }
+        let client = self.client.clone();
+        self.api_for(cx, move || client.folders(), |this, result, cx| {
+            let Ok(folders) = result else { return };
+            this.conv_list.update(cx, |list, cx| list.sync_server_folders(&folders, cx));
+        });
     }
 
     /// Trạng thái kho bảo mật từ server (có mã chưa, hội thoại nào đang ẩn) → sidebar. Chỉ Lotus Chat.
@@ -1181,6 +1293,17 @@ impl MainWindow {
                 }
                 if !groups.is_empty() {
                     self.conv_list.update(cx, |list, cx| list.apply_groups(&groups, cx));
+                    let chat_kind = self.kind();
+                    self.chat.update(cx, |chat, cx| {
+                        let open = chat.current_thread().to_string();
+                        let no_alias = super::conversation_list::conv_alias(chat_kind, &open).is_empty();
+                        if let Some((name, _)) = groups.get(&open).filter(|(name, _)| no_alias && !name.is_empty()) {
+                            chat.set_title(&open, name.clone(), cx);
+                        }
+                    });
+                }
+                for changed in [&profiles, &groups] {
+                    self.info_panel.update(cx, |panel, cx| panel.apply_identity(changed, cx));
                 }
             }
             // Ai đó bày tỏ / gỡ cảm xúc → vẽ lại chip của tin đó (nếu đang hiển thị).
@@ -1188,8 +1311,12 @@ impl MainWindow {
                 self.chat.update(cx, |chat, cx| chat.apply_reactions(&msg_id, &cli_msg_id, reactions, cx));
             }
             ServerEvent::Unread(items) => self.conv_list.update(cx, |list, cx| list.apply_unread(&items, cx)),
+            ServerEvent::Mute(conv_id, until) => self.conv_list.update(cx, |list, cx| list.apply_server_mute(&conv_id, until, cx)),
             // Ghim/bỏ ghim ở thiết bị khác → đồng-bộ-lại ngay (không chờ poll 45s).
             ServerEvent::PinChanged => self.reconcile_pins(cx),
+            ServerEvent::PinnedMessagesChanged(conv_id) => {
+                self.chat.update(cx, |chat, cx| chat.pinned_changed(&conv_id, cx));
+            }
             // Kho bảo mật đổi (ở đây hoặc thiết bị khác) → nạp lại danh sách ẩn.
             ServerEvent::SecureFolderChanged => self.reconcile_vault(cx),
             ServerEvent::Friendship { ids, is_friend } => {
@@ -1347,12 +1474,10 @@ impl MainWindow {
             self.activate_pane(*kind, cx);
             return self.on_app_event(source, event, cx);
         }
-        // Nhảy tới tin của tài khoản khác (src.account = "zalo" | "lotus").
+        // Nhảy tới tin của tài khoản khác (src.account = "zalo" | "lotus" | "telegram").
         if let AppEvent::JumpToMessage(src) = event {
-            match jstr(src, "account").as_str() {
-                "lotus" => self.activate_pane(AccountKind::Lotus, cx),
-                "zalo" => self.activate_pane(AccountKind::Zalo, cx),
-                _ => {}
+            if let Some(kind) = AccountKind::from_slug(&jstr(src, "account")) {
+                self.activate_pane(kind, cx);
             }
         }
         match event {
@@ -1401,8 +1526,7 @@ impl MainWindow {
                     self.open_thread(conv_id, ty, title, 0, String::new(), false, false, cx);
                 }
                 let (msg_id, cli_msg_id) = (jstr(src, "msgId"), jstr(src, "cliMsgId"));
-                let ts = src.get("ts").and_then(|v| v.as_i64()).unwrap_or(0);
-                self.chat.update(cx, |chat, cx| chat.scroll_to_message_at(msg_id, cli_msg_id, ts, cx));
+                self.chat.update(cx, |chat, cx| chat.scroll_to_message(msg_id, cli_msg_id, cx));
             }
             AppEvent::RefreshConversations => self.refresh_conversations(cx),
             AppEvent::OpenWallet(select) => self.open_wallet(*select, cx),
@@ -1472,8 +1596,8 @@ impl MainWindow {
             let folder = folder_id.as_ref().and_then(|id| list.folders().iter().find(|f| &f.id == id).cloned());
             (folder, list.conv_catalog())
         };
-        let lotus = self.client.is_lotus();
-        let editor = cx.new(|cx| FolderEditor::new(folder, add_conv, catalog, lotus, cx));
+        let kind = self.client.kind();
+        let editor = cx.new(|cx| FolderEditor::new(folder, add_conv, catalog, kind, cx));
         cx.subscribe(&editor, |this, _, event: &FolderEdit, cx| match event {
             FolderEdit::Save(folder) => {
                 let (folder, id) = (folder.clone(), folder.id.clone());
@@ -1594,26 +1718,26 @@ impl MainWindow {
             list.folders().iter().map(|f| (f.clone(), list.folder_unread(Some(f)))).collect();
         let menu_folder = self.rail_menu.as_ref().map(|(id, _)| id.clone());
 
-        // Icon tài khoản: Zalo rồi Lotus Chat ngay bên dưới. Bấm → hiện tài khoản đó với
-        // mọi hội thoại; badge = số chưa đọc của riêng tài khoản đó (kể cả khi đang ẩn).
+        // Icon tài khoản: Zalo, Lotus Chat rồi Telegram. Bấm → hiện tài khoản đó với mọi hội thoại (đang chia
+        // đôi: thế chỗ khung đang dùng nếu chưa nằm ở khung nào); badge = số chưa đọc của riêng tài khoản đó
+        // (kể cả khi đang ẩn).
         let current = self.kind();
+        let side_pane = self.split_shown.then(|| self.other_pane());
         let accounts: Vec<AnyElement> = AccountKind::ALL
             .into_iter()
             .map(|kind| {
                 let is_current = kind == current;
-                let logged_in = if is_current { self.logged_in } else { self.other.logged_in };
+                let logged_in = self.is_logged_in(kind);
                 let unread = if logged_in { self.account_list(kind).read(cx).folder_unread(None) } else { (0, 0) };
-                let (id, label, accent, tip) = match kind {
-                    // Nền ô khi chọn / rê chuột = màu thương hiệu của dịch vụ.
-                    AccountKind::Zalo => ("rail-zalo", "Zalo", 0x0068ff, "Zalo — tất cả hội thoại"),
-                    AccountKind::Lotus => ("rail-lotus", "Lotus", 0x8e2a8e, "Lotus Chat — tất cả hội thoại"),
-                };
+                // Nền ô khi chọn / rê chuột = màu thương hiệu của dịch vụ.
+                let (id, label, accent) = (("rail-account", kind.index()), kind.short_name(), kind.accent());
+                let tip = format!("{} — tất cả hội thoại", kind.service_name());
                 // Đã đăng nhập + có hồ sơ → avatar của tài khoản (biết ngay đang dùng tài khoản nào), kèm logo
                 // dịch vụ nhỏ ở góc dưới; chưa có → logo Zalo / Lotus Chat (mờ đi khi chưa đăng nhập).
                 let identity = logged_in.then(|| self.account_list(kind).read(cx).account_identity()).flatten();
                 let tip = match (&identity, logged_in) {
                     (Some((_, name)), _) => format!("{} — {name}", kind.service_name()),
-                    (None, true) => tip.to_string(),
+                    (None, true) => tip,
                     (None, false) => format!("{} — chưa đăng nhập", kind.service_name()),
                 };
                 let tile = match identity {
@@ -1631,17 +1755,13 @@ impl MainWindow {
                                 .rounded(px(8.))
                                 .bg(rgb(theme::BG_RAIL))
                                 .child(
-                                    img(self.badge_icons[usize::from(kind == AccountKind::Lotus)]
-                                        [usize::from(self.scale_factor > 1.25)]
-                                        .clone())
+                                    img(self.badge_icons[kind.index()][usize::from(self.scale_factor > 1.25)].clone())
                                     .size(px(BADGE_LOGO))
                                     .flex_none(),
                                 ),
                         )
                         .into_any_element(),
-                    None => img(
-                        self.tile_icons[usize::from(kind == AccountKind::Lotus)][usize::from(self.scale_factor > 1.25)].clone(),
-                    )
+                    None => img(self.tile_icons[kind.index()][usize::from(self.scale_factor > 1.25)].clone())
                         .size(px(44.))
                         .rounded(px(12.))
                         .object_fit(ObjectFit::Cover)
@@ -1656,8 +1776,9 @@ impl MainWindow {
                     accent,
                     unread,
                 )
-                // Đang xem một thư mục của tài khoản này → vạch chọn ngắn (kiểu Discord) đánh dấu tài khoản.
-                .when(is_current && active.is_some() && logged_in, |d| {
+                // Đang xem một thư mục của tài khoản này, hoặc tài khoản này đang hiện ở khung còn lại khi chia đôi
+                // → vạch ngắn (kiểu Discord) đánh dấu tài khoản.
+                .when((is_current && active.is_some() && logged_in) || side_pane == Some(kind), |d| {
                     d.child(div().absolute().left_0().top(px(18.)).w(px(4.)).h(px(12.)).rounded_r(px(4.)).bg(rgb(theme::WHITE)))
                 })
                 .tooltip(ui::tip(tip))
@@ -1734,7 +1855,7 @@ impl MainWindow {
             .children(accounts)
             .child(div().flex_none().w(px(32.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x35363c)))
             .child(items)
-            // Dưới cùng rail: bật / tắt chia đôi màn hình Zalo | Lotus Chat.
+            // Dưới cùng rail: bật / tắt chia đôi màn hình (hai kênh chat cạnh nhau).
             .child(div().flex_none().w(px(32.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x35363c)))
             .child(self.render_split_toggle(cx))
             .children(self.render_rail_menu(cx))
@@ -1760,9 +1881,13 @@ impl MainWindow {
                     .group_hover("rail-split", |s| s.text_color(rgb(theme::WHITE))),
             )
             .tooltip(ui::tip(if on {
-                "Đang chia đôi màn hình Zalo | Lotus Chat — bấm để tắt"
+                format!(
+                    "Đang chia đôi màn hình {} | {} — bấm để tắt. Bấm kênh khác trên cột này để thay kênh của khung đang dùng.",
+                    self.split_panes[0].service_name(),
+                    self.split_panes[1].service_name()
+                )
             } else {
-                "Chia đôi màn hình: chat Zalo và Lotus Chat cùng lúc (cần đăng nhập cả hai, cửa sổ rộng)"
+                "Chia đôi màn hình: chat hai kênh cùng lúc (cần đăng nhập ít nhất hai kênh, cửa sổ rộng)".to_string()
             }))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx)))
     }
@@ -1772,7 +1897,10 @@ impl MainWindow {
         let (id, pos) = self.rail_menu.clone()?;
         let list = self.conv_list.read(cx);
         let ix = list.folders().iter().position(|f| f.id == id)?;
-        let (name, count) = (list.folders()[ix].name.clone(), list.folders().len());
+        let name = list.folders()[ix].name.clone();
+        // Thư mục đồng bộ từ Telegram: chỉ đổi được icon / màu ở đây; tên, nội dung, thứ tự, xoá làm trên Telegram.
+        let synced = list.folders()[ix].is_synced();
+        let (up, down) = (list.can_move_folder(&id, -1), list.can_move_folder(&id, 1));
         let item = |key: &'static str, label: &'static str, enabled: bool, danger: bool| ConversationList::menu_item(key, label, enabled, danger);
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.rail_menu = None;
@@ -1783,18 +1911,18 @@ impl MainWindow {
             .id("rail-menu")
             .w(px(200.))
             .on_mouse_down_out(cx.listener(move |this, _, _, cx| close(this, cx)))
-            .child(item("rm-edit", "Sửa thư mục", true, false).on_click(cx.listener(move |this, _, _, cx| {
+            .child(item("rm-edit", if synced { "Đổi icon / màu" } else { "Sửa thư mục" }, true, false).on_click(cx.listener(move |this, _, _, cx| {
                 close(this, cx);
                 this.open_folder_editor(Some(id1.clone()), None, cx);
             })))
-            .child(item("rm-up", "Chuyển lên", ix > 0, false).when(ix > 0, |d| {
+            .child(item("rm-up", "Chuyển lên", up, false).when(up, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
                     close(this, cx);
                     let id = id2.clone();
                     this.conv_list.update(cx, |list, cx| list.move_folder(&id, -1, cx));
                 }))
             }))
-            .child(item("rm-down", "Chuyển xuống", ix + 1 < count, false).when(ix + 1 < count, |d| {
+            .child(item("rm-down", "Chuyển xuống", down, false).when(down, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
                     close(this, cx);
                     let id = id3.clone();
@@ -1802,10 +1930,14 @@ impl MainWindow {
                 }))
             }))
             .child(ConversationList::menu_separator())
-            .child(item("rm-delete", "Xoá thư mục", true, true).on_click(cx.listener(move |this, _, _, cx| {
-                close(this, cx);
-                this.confirm_delete_folder(id4.clone(), name.clone(), cx);
-            })));
+            .child(if synced {
+                item("rm-synced", "Sửa / xoá trên app Telegram", false, false)
+            } else {
+                item("rm-delete", "Xoá thư mục", true, true).on_click(cx.listener(move |this, _, _, cx| {
+                    close(this, cx);
+                    this.confirm_delete_folder(id4.clone(), name.clone(), cx);
+                }))
+            });
         Some(
             deferred(anchored().position(pos).snap_to_window_with_margin(gpui::Edges::all(px(8.))).child(panel))
                 .with_priority(1)
@@ -1816,7 +1948,7 @@ impl MainWindow {
     /// Khung "Chưa đăng nhập <dịch vụ>" + nút mở hộp đăng nhập QR.
     fn render_login_prompt(&self, cx: &mut Context<Self>) -> AnyElement {
         let kind = self.kind();
-        let icon = if kind == AccountKind::Lotus { self.lotus_icon.clone() } else { self.home_icon.clone() };
+        let icon = self.logo_icons[kind.index()].clone();
         div()
             .id("login-prompt")
             .absolute()
@@ -1896,9 +2028,14 @@ impl Render for MainWindow {
         }
         // Bề rộng còn lại cho [chat | info] → quyết định docked hay popup.
         let viewport_w = f32::from(window.viewport_size().width);
+        self.normalize_split();
         let split = self.split_active(viewport_w);
+        self.split_shown = split;
         let body_w = if split {
-            self.split_geometry(viewport_w).1 - self.split_list_w[0]
+            // Khung đang dùng: trái = phần theo tỉ lệ, phải = phần còn lại.
+            let (avail, left_w) = self.split_geometry(viewport_w);
+            let active_ix = usize::from(self.split_panes[0] != self.kind());
+            (if active_ix == 0 { left_w } else { avail - left_w - HANDLE_W }) - self.split_list_w[active_ix]
         } else {
             viewport_w - RAIL_W - self.sidebar_w - HANDLE_W
         };
@@ -2101,6 +2238,66 @@ impl Render for MainWindow {
                     .child(modal.view.clone())
             }));
         self.render_frame(body.into_any_element(), window, cx)
+    }
+}
+
+/// Hai khung chia đôi sau khi người dùng chuyển từ kênh `current` sang kênh `next`: `next` đã nằm ở một khung
+/// → giữ nguyên (chỉ đổi khung đang dùng); chưa → thế chỗ `current` (khung kia giữ nguyên).
+fn panes_with(panes: [AccountKind; 2], current: AccountKind, next: AccountKind) -> [AccountKind; 2] {
+    if panes.contains(&next) {
+        return panes;
+    }
+    let ix = panes.iter().position(|k| *k == current).unwrap_or(0);
+    let mut out = panes;
+    out[ix] = next;
+    out
+}
+
+/// Hai khung hợp lệ cho kênh đang dùng `current`: nó luôn nằm ở một khung; khung còn lại chưa đăng nhập mà có
+/// kênh khác đã đăng nhập thì nhường chỗ cho kênh đó.
+fn normalized_panes(panes: [AccountKind; 2], current: AccountKind, logged_in: impl Fn(AccountKind) -> bool) -> [AccountKind; 2] {
+    let mut out = panes;
+    if !out.contains(&current) {
+        out[0] = current;
+    }
+    let other_ix = usize::from(out[0] == current);
+    if !logged_in(out[other_ix]) {
+        if let Some(kind) = AccountKind::ALL.into_iter().find(|k| *k != current && logged_in(*k)) {
+            out[other_ix] = kind;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use AccountKind::{Lotus, Telegram, Zalo};
+
+    #[test]
+    fn third_channel_replaces_the_active_pane() {
+        // Đang chia đôi Zalo | Lotus, khung Zalo đang dùng, bấm Telegram → Telegram | Lotus.
+        assert_eq!(panes_with([Zalo, Lotus], Zalo, Telegram), [Telegram, Lotus]);
+        // Khung Lotus (bên phải) đang dùng, bấm Telegram → Zalo | Telegram.
+        assert_eq!(panes_with([Zalo, Lotus], Lotus, Telegram), [Zalo, Telegram]);
+        // Bấm kênh đã nằm ở khung kia → không đổi chỗ, chỉ đổi khung đang dùng.
+        assert_eq!(panes_with([Zalo, Lotus], Zalo, Lotus), [Zalo, Lotus]);
+        // Rồi bấm lại Zalo khi đang ở Telegram | Lotus (Telegram đang dùng) → Zalo | Lotus.
+        assert_eq!(panes_with([Telegram, Lotus], Telegram, Zalo), [Zalo, Lotus]);
+    }
+
+    #[test]
+    fn panes_stay_valid() {
+        let all = |_| true;
+        assert_eq!(normalized_panes([Zalo, Lotus], Zalo, all), [Zalo, Lotus]);
+        assert_eq!(normalized_panes([Zalo, Lotus], Lotus, all), [Zalo, Lotus]);
+        // Kênh đang dùng không nằm ở khung nào (cấu hình cũ / lỗi) → đưa vào khung trái.
+        assert_eq!(normalized_panes([Zalo, Lotus], Telegram, all), [Telegram, Lotus]);
+        // Lotus chưa đăng nhập nhưng Telegram đã đăng nhập → Zalo | Telegram.
+        assert_eq!(normalized_panes([Zalo, Lotus], Zalo, |k| k != Lotus), [Zalo, Telegram]);
+        assert_eq!(normalized_panes([Lotus, Zalo], Zalo, |k| k != Lotus), [Telegram, Zalo]);
+        // Chỉ một kênh đăng nhập → giữ nguyên (không chia đôi được).
+        assert_eq!(normalized_panes([Zalo, Lotus], Zalo, |k| k == Zalo), [Zalo, Lotus]);
     }
 }
 

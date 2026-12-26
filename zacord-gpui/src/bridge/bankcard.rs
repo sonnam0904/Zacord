@@ -437,7 +437,7 @@ pub fn napas_qr(bin: &str, account: &str, amount: &str, purpose: &str) -> String
     s + &format!("{crc:04X}")
 }
 
-/// Tài khoản đã lưu trong Ví QR (server `bank_accounts`).
+/// Tài khoản đã lưu trong Ví QR (ví chung của máy, ở zca-server).
 #[derive(Clone, Debug, Default)]
 pub struct SavedAccount {
     pub id: i64,
@@ -454,7 +454,7 @@ pub struct SavedAccount {
     pub msg_id: String,
     pub cli_msg_id: String,
     pub created_at: i64,
-    /// Kênh chat lưu tài khoản này (Ví QR gộp mọi kênh → xoá / tra cứu / tới tin đúng tài khoản).
+    /// Kênh của hội thoại nguồn (`conv_id` rỗng = tự tạo, không thuộc kênh nào).
     pub kind: crate::bridge::AccountKind,
 }
 
@@ -476,7 +476,7 @@ impl SavedAccount {
             msg_id: s("msgId"),
             cli_msg_id: s("cliMsgId"),
             created_at: v.get("createdAt").and_then(|x| x.as_i64()).unwrap_or(0),
-            kind: Default::default(),
+            kind: crate::bridge::AccountKind::from_slug(&s("kind")).unwrap_or_default(),
         };
         if a.vietqr.is_empty() && !a.bin.is_empty() {
             a.vietqr = napas_qr(&a.bin, &a.account, &a.amount, &a.purpose);

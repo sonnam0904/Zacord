@@ -3,17 +3,16 @@
 // Vault — mã hoá dữ liệu nhạy cảm trước khi ghi vào SQLite (không lưu raw):
 //   * credentials (cookie đăng nhập Zalo, imei) + imei thiết bị trong `meta`
 //   * lịch sử Clipboard Manager
+//   * Ví QR (tài khoản ngân hàng đã lưu)
 //
 // Thuật toán: AES-256-GCM (mã hoá + xác thực, nonce ngẫu nhiên 96 bit mỗi lần ghi). Khoá con cho
 // từng mục đích được dẫn xuất bằng HKDF-SHA-512 từ một KHOÁ CHÍNH; mã băm chống trùng clipboard dùng
 // HMAC-SHA-512 (không lộ nội dung). AAD gắn bản mã với vị trí của nó (vd "credentials:<session>:cookie")
 // → không chép bản mã từ dòng này sang dòng khác được.
 //
-// Khoá chính (ưu tiên):
-//   1. biến môi trường ZCA_MASTER_KEY (chuỗi bí mật bất kỳ, đủ dài)
-//   2. file ZCA_MASTER_KEY_FILE, mặc định ~/.config/Zacord/vault.key (64 byte ngẫu nhiên, quyền 0600,
-//      tự tạo lần đầu). Cố ý để NGOÀI thư mục data/ → chép riêng zca.db / file sao lưu .7z không giải mã được.
-//   Mất khoá chính ⇒ không đọc lại được cookie (phải đăng nhập QR lại) và lịch sử clipboard.
+// Khoá chính nằm trong kho khoá của hệ điều hành (Secret Service / KWallet, Credential Manager, Keychain) — xem crate
+// zacord-keystore; biến môi trường ZCA_MASTER_KEY để tự đặt. Không nằm cạnh zca.db → chép riêng zca.db / file sao lưu
+// .7z không giải mã được. Mất khoá chính ⇒ không đọc lại được cookie (phải đăng nhập QR lại) và lịch sử clipboard.
 //
 // Bản sao lưu .7z mang lịch sử clipboard sang máy khác bằng MẬT KHẨU: nội dung được giải mã bằng khoá
 // máy này rồi mã hoá lại bằng khoá sinh từ mật khẩu — PBKDF2-HMAC-SHA-512 (salt ngẫu nhiên, 210 000 vòng)
@@ -22,7 +21,6 @@
 // Định dạng lưu: "enc:v1:" + base64(nonce ‖ ciphertext ‖ tag). Giá trị không có tiền tố = dữ liệu cũ
 // chưa mã hoá (đọc được để chuyển đổi, rồi được mã hoá lại khi khởi động — xem Store::encrypt_legacy).
 
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -41,11 +39,14 @@ const PREFIX: &str = "enc:v1:";
 pub enum Purpose {
     Credentials,
     Clipboard,
+    /// Ví QR (tài khoản ngân hàng đã lưu).
+    Wallet,
 }
 
 struct Keys {
     credentials: Aes256Gcm,
     clipboard: Aes256Gcm,
+    wallet: Aes256Gcm,
     hash_key: [u8; 64],
 }
 
@@ -55,63 +56,25 @@ fn derive(master: &[u8]) -> Keys {
     let hk = Hkdf::<Sha512>::new(Some(b"zacord-vault-v1"), master);
     let mut k_cred = [0u8; 32];
     let mut k_clip = [0u8; 32];
+    let mut k_wallet = [0u8; 32];
     let mut hash_key = [0u8; 64];
+    hk.expand(b"zacord/wallet/aes-256-gcm", &mut k_wallet).expect("hkdf");
     hk.expand(b"zacord/credentials/aes-256-gcm", &mut k_cred).expect("hkdf");
     hk.expand(b"zacord/clipboard/aes-256-gcm", &mut k_clip).expect("hkdf");
     hk.expand(b"zacord/clipboard/hmac-sha512", &mut hash_key).expect("hkdf");
     Keys {
         credentials: Aes256Gcm::new_from_slice(&k_cred).expect("key 32B"),
         clipboard: Aes256Gcm::new_from_slice(&k_clip).expect("key 32B"),
+        wallet: Aes256Gcm::new_from_slice(&k_wallet).expect("key 32B"),
         hash_key,
     }
 }
 
-/// Đường dẫn file khoá chính mặc định.
-pub fn key_file() -> PathBuf {
-    if let Some(p) = std::env::var_os("ZCA_MASTER_KEY_FILE") {
-        return PathBuf::from(p);
-    }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Zacord").join("vault.key")
-}
-
+/// Khoá chính: kho khoá của hệ điều hành (xem crate zacord-keystore).
 fn load_or_create_master() -> anyhow::Result<Vec<u8>> {
-    if let Ok(k) = std::env::var("ZCA_MASTER_KEY") {
-        let k = k.trim().to_string();
-        anyhow::ensure!(k.len() >= 16, "ZCA_MASTER_KEY quá ngắn (cần ≥16 ký tự)");
-        return Ok(k.into_bytes());
-    }
-    let path = key_file();
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        let key = B64.decode(text.trim()).map_err(|e| anyhow::anyhow!("File khoá {} hỏng: {e}", path.display()))?;
-        anyhow::ensure!(key.len() >= 32, "File khoá {} quá ngắn", path.display());
-        return Ok(key);
-    }
-    let mut key = vec![0u8; 64];
-    rand::thread_rng().fill_bytes(&mut key);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    write_private(&path, &B64.encode(&key))?;
-    tracing::info!("Đã tạo khoá mã hoá mới: {}", path.display());
-    Ok(key)
-}
-
-#[cfg(unix)]
-fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    f.write_all(text.as_bytes())
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    std::fs::write(path, text)
+    let store = zacord_keystore::get().map_err(|e| anyhow::anyhow!(e))?;
+    tracing::info!("Khoá mã hoá: {:?}", store.backend());
+    Ok(store.master().to_vec())
 }
 
 /// Nạp khoá (gọi trước khi đọc/ghi dữ liệu mã hoá; gọi lại nhiều lần không sao).
@@ -139,6 +102,7 @@ fn cipher(purpose: Purpose) -> &'static Aes256Gcm {
     match purpose {
         Purpose::Credentials => &k.credentials,
         Purpose::Clipboard => &k.clipboard,
+        Purpose::Wallet => &k.wallet,
     }
 }
 
@@ -242,9 +206,11 @@ mod tests {
         // Sai ngữ cảnh / sai mục đích / bị sửa → lỗi.
         assert!(decrypt(Purpose::Credentials, "credentials:s2:cookie", &enc).is_err());
         assert!(decrypt(Purpose::Clipboard, "credentials:s1:cookie", &enc).is_err());
+        // Đổi một ký tự ở giữa bản mã thành ký tự chắc chắn khác.
+        let mid = PREFIX.len() + 20;
+        let other = if enc.as_bytes()[mid] == b'A' { "B" } else { "A" };
         let mut bad = enc.clone();
-        bad.pop();
-        bad.push('A');
+        bad.replace_range(mid..mid + 1, other);
         assert!(decrypt(Purpose::Credentials, "credentials:s1:cookie", &bad).is_err());
         // Mỗi lần mã hoá một nonce khác.
         assert_ne!(enc, encrypt(Purpose::Credentials, "credentials:s1:cookie", "[{\"name\":\"zpw_sek\"}]"));

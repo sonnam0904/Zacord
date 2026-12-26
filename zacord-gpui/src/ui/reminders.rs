@@ -526,7 +526,7 @@ impl ReminderDetailDialog {
         // Zalo không đính msgId vào nhắc hẹn nên map cục bộ; chỉ có cho nhắc hẹn tạo trong Zacord.
         // Tin gốc + kênh của nhắc hẹn (MainWindow chuyển sang đúng tài khoản trước khi mở hội thoại).
         let source = load_reminder_source(&item.reminder_id).filter(|src| !jstr(src, "msgId").is_empty()).map(|mut src| {
-            src["account"] = Value::from(if item.kind == AccountKind::Lotus { "lotus" } else { "zalo" });
+            src["account"] = Value::from(item.kind.slug());
             src
         });
         Self { focus_handle: cx.focus_handle(), item, source, menu_open: false }

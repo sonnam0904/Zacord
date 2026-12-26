@@ -42,6 +42,10 @@ pub enum LoginEvent {
     Qr(String),      // data:image/png;base64,...
     Success(String), // sessionId
     Error(String),
+    /// Telegram: server chưa có `api_id` / `api_hash` (hoặc bị từ chối — kèm lý do) → hiện ô nhập.
+    NeedApi(String),
+    /// Telegram: tài khoản bật mật khẩu hai lớp → hiện ô nhập mật khẩu (kèm gợi ý, lỗi của lần nhập trước).
+    Password { hint: String, error: String },
 }
 
 /// Sự kiện của luồng đồng bộ tin cũ (POST /session/:id/sync-messages).
@@ -65,8 +69,12 @@ pub enum ServerEvent {
     Reaction { conv_id: String, msg_id: String, cli_msg_id: String, reactions: Vec<Reaction> },
     /// Số tin chưa đọc theo máy chủ (Lotus Chat): [(conv_id, số)] — thay hẳn số đang hiện.
     Unread(Vec<(String, i64)>),
+    /// Telegram: hội thoại vừa tắt / bật thông báo ở thiết bị khác — (conv_id, mốc hết tắt ms; 0 = bật, -1 = mãi).
+    Mute(String, i64),
     /// Ghim/bỏ ghim hội thoại thay đổi ở thiết bị khác.
     PinChanged,
+    /// Danh sách TIN ghim trong một hội thoại vừa đổi (ai đó ghim / bỏ ghim) — conv_id.
+    PinnedMessagesChanged(String),
     /// Kho bảo mật đổi (đặt/đổi/xoá mã, ẩn/bỏ ẩn hội thoại) — có thể từ thiết bị khác (Lotus Chat).
     SecureFolderChanged,
     /// Kết bạn / huỷ kết bạn xảy ra phía Zalo (vd người kia vừa đồng ý) — mọi id (dài/ngắn) của người đó.
@@ -94,31 +102,76 @@ impl CancelFlag {
     }
 }
 
-/// Loại tài khoản Zacord quản lý: Zalo (qua zca-server) hoặc Lotus Chat (qua locord-server).
+/// Loại tài khoản (kênh chat) Zacord quản lý: Zalo (qua zca-server), Lotus Chat (qua locord-server) hoặc
+/// Telegram (qua telecord-server).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AccountKind {
     #[default]
     Zalo,
     Lotus,
+    Telegram,
 }
 
 impl AccountKind {
-    pub const ALL: [AccountKind; 2] = [AccountKind::Zalo, AccountKind::Lotus];
+    pub const ALL: [AccountKind; 3] = [AccountKind::Zalo, AccountKind::Lotus, AccountKind::Telegram];
+
+    /// Thứ tự trong [`AccountKind::ALL`] (chỉ số bảng icon, khung…).
+    pub fn index(self) -> usize {
+        self as usize
+    }
 
     /// Tên dịch vụ hiển thị cho người dùng.
     pub fn service_name(self) -> &'static str {
         match self {
             AccountKind::Zalo => "Zalo",
             AccountKind::Lotus => "Lotus Chat",
+            AccountKind::Telegram => "Telegram",
         }
     }
 
-    /// Khoá settings riêng của tài khoản: Zalo giữ tên cũ (tương thích cấu hình đã có), Lotus thêm tiền tố.
+    /// Tên ngắn (nhãn trên rail, nhãn kênh ở các danh sách gộp).
+    pub fn short_name(self) -> &'static str {
+        match self {
+            AccountKind::Zalo => "Zalo",
+            AccountKind::Lotus => "Lotus",
+            AccountKind::Telegram => "Telegram",
+        }
+    }
+
+    /// Màu thương hiệu của dịch vụ (nền ô rail khi chọn, vạch khung đang dùng, nhãn kênh).
+    pub fn accent(self) -> u32 {
+        match self {
+            AccountKind::Zalo => 0x0068ff,
+            AccountKind::Lotus => 0x8e2a8e,
+            AccountKind::Telegram => 0x2aabee,
+        }
+    }
+
+    /// Mã kênh dạng chữ ("zalo" | "lotus" | "telegram") — ghi trong dữ liệu lưu / truyền giữa các phần của app.
+    pub fn slug(self) -> &'static str {
+        match self {
+            AccountKind::Zalo => "zalo",
+            AccountKind::Lotus => "lotus",
+            AccountKind::Telegram => "telegram",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<AccountKind> {
+        AccountKind::ALL.into_iter().find(|k| k.slug() == slug)
+    }
+
+    /// Khoá settings riêng của tài khoản: Zalo giữ tên cũ (tương thích cấu hình đã có), kênh khác thêm tiền tố.
     pub fn setting_key(self, key: &str) -> String {
         match self {
             AccountKind::Zalo => key.to_string(),
-            AccountKind::Lotus => format!("lotus.{key}"),
+            other => format!("{}.{key}", other.slug()),
         }
+    }
+
+    /// Backend kiểu MTProto (Lotus Chat, Telegram): tin theo định dạng phẳng (`bridge::lotus_content`), lịch sử
+    /// và số chưa đọc do máy chủ giữ, lọc ảnh / tệp / link trên máy chủ.
+    pub fn is_mtproto(self) -> bool {
+        self != AccountKind::Zalo
     }
 }
 
@@ -149,6 +202,14 @@ pub struct ZcaClient {
 }
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub const API_TOKEN_HEADER: &str = "X-Zacord-Token";
+
+/// Mã gọi ba máy chủ nội bộ, sinh từ khoá chính trong kho khoá của hệ điều hành ("" = không mở được kho).
+pub fn api_token() -> &'static str {
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| zacord_keystore::get().map(|k| k.api_token()).unwrap_or_default())
+}
 
 /// Parse một block SSE ("event: x\ndata: {...}") thành (event, json). None nếu không có payload hợp lệ.
 fn parse_sse_block(block: &str) -> Option<(String, Value)> {
@@ -237,7 +298,11 @@ impl ZcaClient {
     /// Client tới backend của một loại tài khoản: Zalo (zca-server) hoặc Lotus Chat (locord-server) —
     /// hai server nói cùng giao thức REST + SSE.
     pub fn with_kind(kind: AccountKind, base_url: impl Into<String>) -> Self {
-        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).build();
+        // Mọi request tới máy chủ nội bộ mang mã của Zacord (máy chủ từ chối chương trình khác).
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .middleware(|req: ureq::Request, next: ureq::MiddlewareNext| next.handle(req.set(API_TOKEN_HEADER, api_token())))
+            .build();
         ZcaClient {
             inner: Arc::new(Inner {
                 kind,
@@ -259,18 +324,30 @@ impl ZcaClient {
         self.inner.kind
     }
 
+    /// Chỉ Lotus Chat (kho bảo mật, Convo, nhắc hẹn qua Lota…).
     pub fn is_lotus(&self) -> bool {
         self.inner.kind == AccountKind::Lotus
     }
 
-    /// Gắn cờ nguồn (Lotus / Zalo) cho tin vừa parse → `parse_content` chọn đúng bộ diễn giải.
+    pub fn is_zalo(&self) -> bool {
+        self.inner.kind == AccountKind::Zalo
+    }
+
+    /// Lotus Chat hoặc Telegram — xem [`AccountKind::is_mtproto`].
+    pub fn is_mtproto(&self) -> bool {
+        self.inner.kind.is_mtproto()
+    }
+
+    /// Gắn kênh nguồn cho tin vừa parse → `parse_content` chọn đúng bộ diễn giải (`lotus` = định dạng phẳng
+    /// của locord-server / telecord-server).
     pub fn tag(&self, mut m: Message) -> Message {
-        m.lotus = self.is_lotus();
+        m.lotus = self.is_mtproto();
+        m.account = self.inner.kind;
         m
     }
 
     fn tag_conv(&self, mut c: Conversation) -> Conversation {
-        c.latest.lotus = self.is_lotus();
+        c.latest = self.tag(c.latest);
         c
     }
 
@@ -451,6 +528,7 @@ impl ZcaClient {
         let (tx, rx) = unbounded();
         let this = self.clone();
         std::thread::spawn(move || {
+            this.wait_ready();
             let url = format!("{}/session/register", this.inner.base_url);
             let resp = this.inner.agent.get(&url).set("Accept", "text/event-stream").call();
             let resp = match resp {
@@ -469,12 +547,42 @@ impl ZcaClient {
                         tx.unbounded_send(LoginEvent::Success(sid))
                     }
                     "error" => tx.unbounded_send(LoginEvent::Error(jstr(data, "message"))),
+                    "need_api" => tx.unbounded_send(LoginEvent::NeedApi(jstr(data, "error"))),
+                    "password" => {
+                        tx.unbounded_send(LoginEvent::Password { hint: jstr(data, "hint"), error: jstr(data, "error") })
+                    }
                     _ => Ok(()),
                 };
                 sent.is_ok() // UI đã đóng → dừng đọc
             });
         });
         rx
+    }
+
+    /// Telegram: POST /config {apiId, apiHash} — `api_id` / `api_hash` người dùng lấy ở my.telegram.org.
+    pub fn telegram_set_api(&self, api_id: &str, api_hash: &str) -> ApiResult<Value> {
+        let url = self.root_endpoint("config");
+        read_json(self.inner.agent.post(&url).timeout(REQUEST_TIMEOUT).send_json(json!({ "apiId": api_id.trim(), "apiHash": api_hash.trim() })))
+    }
+
+    /// Telegram: POST /login/password {password} — mật khẩu hai lớp cho luồng đăng nhập đang chờ. Kết quả
+    /// (thành công / sai mật khẩu) về qua luồng SSE của [`Self::register_via_qr`].
+    pub fn telegram_password(&self, password: &str) -> ApiResult<Value> {
+        let url = self.root_endpoint("login/password");
+        read_json(self.inner.agent.post(&url).timeout(REQUEST_TIMEOUT).send_json(json!({ "password": password })))
+    }
+
+    /// Chờ backend sẵn sàng (GET /healthz, tối đa 15 giây): server Lotus / Telegram được bật mà không chặn việc mở
+    /// cửa sổ, nên lời gọi đầu tiên có thể tới trước khi nó nghe cổng. Chỉ gọi ở luồng nền.
+    pub fn wait_ready(&self) {
+        let url = self.root_endpoint("healthz");
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(15) {
+            match self.inner.agent.get(&url).timeout(Duration::from_secs(2)).call() {
+                Err(ureq::Error::Transport(_)) => std::thread::sleep(Duration::from_millis(200)),
+                _ => return,
+            }
+        }
     }
 
     /// GET /session/:id — trạng thái phiên; Ok(true) nếu đang đăng nhập. Dùng để auto-login.
@@ -548,6 +656,30 @@ impl ZcaClient {
             suffix.push_str(&format!("&beforeTs={before_ts}"));
         }
         let o = self.get_json(&suffix)?;
+        Ok(jarr(&o, "messages").iter().map(|v| self.tag(Message::from_json(v))).collect())
+    }
+
+    fn messages_page(&self, thread_id: &str, limit: usize, at: &str) -> ApiResult<(Vec<Message>, bool)> {
+        let o = self.get_json(&format!("messages?threadId={}&limit={limit}&{at}", url_encode(thread_id)))?;
+        let list = jarr(&o, "messages").iter().map(|v| self.tag(Message::from_json(v))).collect();
+        Ok((list, o.get("hasNewer").and_then(Value::as_bool).unwrap_or(false)))
+    }
+
+    /// Đoạn lịch sử quanh một tin (mới → cũ) + còn tin mới hơn đoạn này không. Không có tin đó → danh sách rỗng.
+    pub fn messages_around(&self, thread_id: &str, limit: usize, msg_id: &str, cli_msg_id: &str) -> ApiResult<(Vec<Message>, bool)> {
+        // Lotus / Telegram: hai id là một; Zalo có thể chỉ biết cliMsgId.
+        let id = if msg_id.is_empty() && self.is_mtproto() { cli_msg_id } else { msg_id };
+        self.messages_page(thread_id, limit, &format!("aroundId={}&aroundCliId={}", url_encode(id), url_encode(cli_msg_id)))
+    }
+
+    /// Trang tin ngay sau tin `m` (mới → cũ) + còn tin mới hơn nữa không.
+    pub fn messages_after(&self, thread_id: &str, limit: usize, m: &Message) -> ApiResult<(Vec<Message>, bool)> {
+        self.messages_page(thread_id, limit, &format!("afterId={}&afterTs={}", url_encode(&m.msg_id), m.ts))
+    }
+
+    /// Các tin đang ghim trong hội thoại (tin nên hiện trước đứng đầu).
+    pub fn pinned_messages(&self, thread_id: &str, ty: ThreadType) -> ApiResult<Vec<Message>> {
+        let o = self.get_json(&format!("pinned-messages?threadId={}&type={}", url_encode(thread_id), ty.as_str()))?;
         Ok(jarr(&o, "messages").iter().map(|v| self.tag(Message::from_json(v))).collect())
     }
 
@@ -666,6 +798,11 @@ impl ZcaClient {
     /// POST /group/name {groupId, name}
     pub fn change_group_name(&self, group_id: &str, name: &str) -> ApiResult<Value> {
         self.post_json("group/name", json!({ "groupId": group_id, "name": name }))
+    }
+
+    /// POST /group/leave {groupId, silent} — rời nhóm. `silent` chỉ có tác dụng với Zalo.
+    pub fn leave_group(&self, group_id: &str, silent: bool) -> ApiResult<Value> {
+        self.post_json("group/leave", json!({ "groupId": group_id, "silent": silent }))
     }
 
     /// GET /mutual-groups/:userId → nhóm chung với user.
@@ -805,8 +942,40 @@ impl ZcaClient {
         Ok(jarr(data, "messages").to_vec())
     }
 
+    /// Các kho ảnh động dùng được cho kênh này, theo thứ tự thử. Lotus Chat không có kho riêng → mượn kho của Zalo
+    /// (tệp .gif thật), không có thì của Telegram; locord-server tải ảnh về rồi gửi lên Lotus.
+    fn gif_sources(&self) -> ApiResult<Vec<ZcaClient>> {
+        if !self.is_lotus() {
+            return Ok(vec![self.clone()]);
+        }
+        let slots = signed_in().lock().unwrap();
+        let out: Vec<ZcaClient> =
+            [AccountKind::Zalo, AccountKind::Telegram].iter().filter_map(|k| slots[k.index()].clone()).collect();
+        if out.is_empty() {
+            let message = "Lotus Chat không có kho ảnh động riêng. Hãy đăng nhập thêm Zalo hoặc Telegram để dùng kho của kênh đó.";
+            return Err(ApiError { message: message.into(), status: 0 });
+        }
+        Ok(out)
+    }
+
+    /// Hỏi lần lượt từng kho: lấy kết quả đầu tiên có ảnh; mọi kho đều lỗi → lỗi của kho cuối.
+    fn first_gif_source<T>(&self, ask: impl Fn(&ZcaClient) -> ApiResult<Vec<T>>) -> ApiResult<Vec<T>> {
+        let mut last = Ok(Vec::new());
+        for source in self.gif_sources()? {
+            match ask(&source) {
+                Ok(list) if !list.is_empty() => return Ok(list),
+                other => last = other,
+            }
+        }
+        last
+    }
+
     /// GIF thịnh hành (keyword rỗng) hoặc theo từ khoá.
     pub fn gifs(&self, keyword: &str) -> ApiResult<Vec<GifInfo>> {
+        self.first_gif_source(|c| c.own_gifs(keyword))
+    }
+
+    fn own_gifs(&self, keyword: &str) -> ApiResult<Vec<GifInfo>> {
         let body = if keyword.is_empty() {
             json!({ "kind": "gifTrending", "limit": 30 })
         } else {
@@ -815,7 +984,8 @@ impl ZcaClient {
         let data = self.media(body)?;
         let list: Vec<GifInfo> =
             jarr(&data, "data_list").iter().map(GifInfo::from_json).filter(|g| !g.url.is_empty()).collect();
-        if !keyword.is_empty() {
+        // Chỉ nhớ kết quả của Zalo: link ảnh động Telegram có hạn dùng.
+        if !keyword.is_empty() && self.kind() == AccountKind::Zalo {
             if let Ok(mut cache) = gif_search_cache().lock() {
                 cache.insert(crate::ui::fold_vn(keyword.trim()), list.clone());
             }
@@ -824,12 +994,19 @@ impl ZcaClient {
     }
 
     /// Kết quả `gifs(keyword)` đã có trong phiên (tìm lại → hiện ngay, khỏi chờ máy chủ).
-    pub fn cached_gifs(keyword: &str) -> Option<Vec<GifInfo>> {
+    pub fn cached_gifs(&self, keyword: &str) -> Option<Vec<GifInfo>> {
+        if self.kind() == AccountKind::Telegram {
+            return None;
+        }
         gif_search_cache().lock().ok()?.get(&crate::ui::fold_vn(keyword.trim())).cloned()
     }
 
     /// Chủ đề GIF gợi ý: (tên hiển thị, từ khoá tìm, icon).
     pub fn gif_topics(&self) -> ApiResult<Vec<(String, String, String)>> {
+        self.first_gif_source(|c| c.own_gif_topics())
+    }
+
+    fn own_gif_topics(&self) -> ApiResult<Vec<(String, String, String)>> {
         let data = self.media(json!({ "kind": "gifCategories", "limit": 20 }))?;
         Ok(jarr(&data, "data_list")
             .iter()
@@ -1068,6 +1245,27 @@ impl ZcaClient {
         self.post_json("pin-conversation", json!({ "threadId": thread_id, "type": ty.as_str(), "pin": pin }))
     }
 
+    /// POST /pin-message {threadId,type,msgId,cliMsgId,pin} — ghim/bỏ ghim một tin trong hội thoại.
+    /// `only_me`: ghim riêng cho tôi (chỉ nơi máy chủ có — xem `has_private_pins`).
+    pub fn pin_message(&self, thread_id: &str, ty: ThreadType, msg_id: &str, cli_msg_id: &str, pin: bool, only_me: bool) -> ApiResult<Value> {
+        // Lotus / Telegram: hai id là một.
+        let msg_id = if msg_id.is_empty() && self.is_mtproto() { cli_msg_id } else { msg_id };
+        self.post_json(
+            "pin-message",
+            json!({ "threadId": thread_id, "type": ty.as_str(), "msgId": msg_id, "cliMsgId": cli_msg_id, "pin": pin, "onlyMe": only_me }),
+        )
+    }
+
+    /// Máy chủ của kênh có "ghim riêng cho tôi" cho loại hội thoại này không: Lotus Chat có ở mọi nơi, Telegram chỉ
+    /// ở chat riêng, Zalo không có. Không có → GUI giữ ghim riêng trên máy (`ui::local_pins`).
+    pub fn has_private_pins(&self, ty: ThreadType) -> bool {
+        match self.inner.kind {
+            AccountKind::Lotus => true,
+            AccountKind::Telegram => ty == ThreadType::User,
+            AccountKind::Zalo => false,
+        }
+    }
+
     /// POST /remove-friend {userId} — huỷ kết bạn.
     pub fn remove_friend(&self, user_id: &str) -> ApiResult<Value> {
         self.post_json("remove-friend", json!({ "userId": user_id }))
@@ -1097,6 +1295,11 @@ impl ZcaClient {
         )
     }
 
+    /// GET /folders — thư mục hội thoại trên máy chủ (Telegram: Cài đặt → Thư mục chat), theo thứ tự của dịch vụ.
+    pub fn folders(&self) -> ApiResult<Vec<Value>> {
+        Ok(jarr(&self.get_json("folders")?, "folders").to_vec())
+    }
+
     /// GET /pinned-conversations — danh sách convId đã ghim trên server (đã gỡ tiền tố g/u).
     pub fn pinned_conversations(&self) -> ApiResult<Vec<String>> {
         let o = self.get_json("pinned-conversations")?;
@@ -1122,7 +1325,11 @@ impl ZcaClient {
         if start_time > 0 {
             body["startTime"] = json!(start_time);
         }
-        self.post_json("reminder", body)
+        let saved = self.post_json("reminder", body)?;
+        if self.kind() == AccountKind::Telegram {
+            super::lota_mirror::created(&saved, title, start_time, repeat);
+        }
+        Ok(saved)
     }
 
     /// PUT /reminder {threadId,type,topicId,title,emoji?,startTime?,repeat?} — sửa nhắc hẹn.
@@ -1145,16 +1352,24 @@ impl ZcaClient {
         if start_time > 0 {
             body["startTime"] = json!(start_time);
         }
-        self.send_json_verb("PUT", "reminder", body)
+        let saved = self.send_json_verb("PUT", "reminder", body)?;
+        if self.kind() == AccountKind::Telegram {
+            super::lota_mirror::edited(&saved, title, start_time, repeat);
+        }
+        Ok(saved)
     }
 
     /// DELETE /reminder {threadId,type,reminderId} — xoá nhắc hẹn.
     pub fn remove_reminder(&self, thread_id: &str, ty: ThreadType, reminder_id: &str) -> ApiResult<Value> {
-        self.send_json_verb(
+        let done = self.send_json_verb(
             "DELETE",
             "reminder",
             json!({ "threadId": thread_id, "type": ty.as_str(), "reminderId": reminder_id }),
-        )
+        )?;
+        if self.kind() == AccountKind::Telegram {
+            super::lota_mirror::deleted(reminder_id);
+        }
+        Ok(done)
     }
 
     /// GET /reminders?threadId=&type= — nhắc hẹn của MỘT hội thoại.
@@ -1176,24 +1391,39 @@ impl ZcaClient {
 
     // ---- Ví QR (tài khoản ngân hàng đã lưu) ------------------------------------------
 
-    /// `conv_id` = Some → chỉ tài khoản đã lưu từ hội thoại đó.
-    pub fn bank_accounts(&self, conv_id: Option<&str>) -> ApiResult<Vec<crate::bridge::bankcard::SavedAccount>> {
-        let suffix = match conv_id {
-            Some(c) => format!("bank-accounts?convId={}", urlencode(c)),
-            None => "bank-accounts".to_string(),
+    /// Client của Ví QR: ví chung nằm ở zca-server (luôn chạy), dùng được cả khi chưa đăng nhập kênh nào.
+    pub fn wallet() -> ZcaClient {
+        wallet_client().get().cloned().unwrap_or_else(|| ZcaClient::new("http://127.0.0.1:29467"))
+    }
+
+    /// main.rs báo địa chỉ zca-server lúc khởi động.
+    pub fn set_wallet_server(base_url: &str) {
+        let _ = wallet_client().set(ZcaClient::new(base_url));
+    }
+
+    /// `source` = Some(kênh, hội thoại) → chỉ tài khoản đã lưu từ hội thoại đó.
+    pub fn wallet_accounts(&self, source: Option<(AccountKind, &str)>) -> ApiResult<Vec<crate::bridge::bankcard::SavedAccount>> {
+        let suffix = match source {
+            Some((kind, conv)) => format!("wallet?kind={}&convId={}", kind.slug(), urlencode(conv)),
+            None => "wallet".to_string(),
         };
-        let v = self.get_json(&suffix)?;
+        let v = read_json(self.inner.agent.get(&self.root_endpoint(&suffix)).timeout(REQUEST_TIMEOUT).call())?;
         Ok(jarr(&v, "accounts").iter().map(crate::bridge::bankcard::SavedAccount::from_json).collect())
     }
 
-    /// Lưu tài khoản (body: convId, threadType, bin, bankName, account, holder, amount, purpose, vietqr,
+    /// Lưu tài khoản (body: kind, convId, threadType, bin, bankName, account, holder, amount, purpose, vietqr,
     /// qrImage, logo, label, msgId, cliMsgId).
-    pub fn save_bank_account(&self, body: Value) -> ApiResult<Value> {
-        self.post_json("bank-accounts", body)
+    pub fn wallet_save(&self, body: Value) -> ApiResult<Value> {
+        read_json(self.inner.agent.post(&self.root_endpoint("wallet")).timeout(REQUEST_TIMEOUT).send_json(body))
     }
 
-    pub fn delete_bank_account(&self, id: i64) -> ApiResult<Value> {
-        self.send_json_verb("DELETE", &format!("bank-accounts/{id}"), json!({}))
+    pub fn wallet_delete(&self, id: i64) -> ApiResult<Value> {
+        read_json(self.inner.agent.delete(&self.root_endpoint(&format!("wallet/{id}"))).timeout(REQUEST_TIMEOUT).call())
+    }
+
+    /// Kênh này đang đăng nhập (cửa sổ chính báo qua [`set_signed_in`]).
+    pub fn is_signed_in(&self) -> bool {
+        signed_in().lock().unwrap()[self.kind().index()].is_some()
     }
 
     /// GET /info → hồ sơ Zalo của CHÍNH tài khoản đang đăng nhập: `data.profile` {displayName, avatar,
@@ -1368,7 +1598,9 @@ impl ZcaClient {
                         "unread" => Some(ServerEvent::Unread(
                             jarr(data, "items").iter().map(|i| (jstr(i, "convId"), super::types::jnum(i, "unread"))).collect(),
                         )),
+                        "mute" => Some(ServerEvent::Mute(jstr(data, "convId"), super::types::jnum(data, "mutedUntil"))),
                         "pin_changed" => Some(ServerEvent::PinChanged),
+                        "pinned_messages" => Some(ServerEvent::PinnedMessagesChanged(jstr(data, "convId"))),
                         "secure_folder_changed" => Some(ServerEvent::SecureFolderChanged),
                         "friendship" => Some(ServerEvent::Friendship {
                             ids: data
@@ -1409,6 +1641,22 @@ impl ZcaClient {
             retry_ms = (retry_ms * 2).min(30_000);
         }
     }
+}
+
+/// Client các kênh đang đăng nhập (theo `AccountKind::index`) — để kênh này mượn kho ảnh động của kênh khác.
+fn signed_in() -> &'static std::sync::Mutex<[Option<ZcaClient>; 3]> {
+    static S: std::sync::Mutex<[Option<ZcaClient>; 3]> = std::sync::Mutex::new([None, None, None]);
+    &S
+}
+
+fn wallet_client() -> &'static std::sync::OnceLock<ZcaClient> {
+    static W: std::sync::OnceLock<ZcaClient> = std::sync::OnceLock::new();
+    &W
+}
+
+/// Cửa sổ chính báo một kênh vừa đăng nhập / đăng xuất.
+pub fn set_signed_in(client: &ZcaClient, on: bool) {
+    signed_in().lock().unwrap()[client.kind().index()] = on.then(|| client.clone());
 }
 
 /// Tải bytes của một URL bất kỳ (ảnh/avatar/file) — có RETRY vì khi mở room hàng loạt ảnh tải đồng

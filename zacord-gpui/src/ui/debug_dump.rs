@@ -99,7 +99,7 @@ fn processes() -> String {
 }
 
 fn http_get(url: &str) -> String {
-    match ureq::get(url).timeout(std::time::Duration::from_secs(20)).call() {
+    match ureq::get(url).set(crate::bridge::client::API_TOKEN_HEADER, crate::bridge::client::api_token()).timeout(std::time::Duration::from_secs(20)).call() {
         Ok(resp) => resp.into_string().unwrap_or_else(|e| format!("(lỗi đọc: {e})")),
         Err(ureq::Error::Status(code, resp)) => format!("(HTTP {code}) {}", resp.into_string().unwrap_or_default()),
         Err(e) => format!("(không kết nối được: {e})"),

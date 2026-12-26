@@ -21,6 +21,8 @@ echo "▶ Build zca-server ($TARGET)..."
 ( cd "$ROOT" && cargo build --release -p zca-server --target "$TARGET" )
 echo "▶ Build locord-server — Lotus Chat ($TARGET)..."
 ( cd "$ROOT/crates/locord-server" && env -u CARGO_TARGET_DIR cargo build --release --target "$TARGET" )
+echo "▶ Build telecord-server — Telegram ($TARGET)..."
+( cd "$ROOT/crates/telecord-server" && env -u CARGO_TARGET_DIR cargo build --release --target "$TARGET" )
 echo "▶ Build GUI ($TARGET)..."
 ( cd "$SRC" && cargo build --release --target "$TARGET" )
 
@@ -29,6 +31,7 @@ mkdir -p "$STAGE" "$OUT"
 cp "$SRC/target/$TARGET/release/zacord-gpui.exe" "$STAGE/Zacord.exe"
 cp "$ROOT/target/$TARGET/release/zca-server.exe" "$STAGE/zca-server.exe"
 cp "$ROOT/crates/locord-server/target/$TARGET/release/locord-server.exe" "$STAGE/locord-server.exe"
+cp "$ROOT/crates/telecord-server/target/$TARGET/release/telecord-server.exe" "$STAGE/telecord-server.exe"
 cp "$SRC/assets/zacord-icon.ico" "$STAGE/zacord.ico"
 
 echo "▶ Đóng kèm công cụ (mpv, pdftoppm, 7-Zip)..."

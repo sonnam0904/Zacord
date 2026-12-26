@@ -31,6 +31,16 @@ nên không phải quét QR lại.
 - Gửi file/ảnh: backend đọc thẳng đường dẫn file cục bộ (GUI và `zca-server` phải chạy cùng máy).
 - Nghe âm thanh trong app (file mp3/wav/… và tin nhắn thoại): cần `mpv` lúc chạy (`sudo apt install mpv`).
 
+## Telegram (tài khoản thứ ba)
+
+**Telegram** chạy qua `../crates/telecord-server` (cổng 3004, tham số thứ 3 của `zacord-gpui` hoặc
+`$ZACORD_TELEGRAM_URL`). Bấm icon Telegram trên rail → quét QR → mật khẩu hai lớp nếu có. Khoá settings của Telegram có tiền tố `telegram.`. Tin của Telegram dùng cùng
+định dạng phẳng với Lotus (`bridge::lotus_content`); `AccountKind::is_mtproto()` gom các hành vi chung của hai
+kênh này (số chưa đọc do máy chủ báo, lọc ảnh / file / link trên máy chủ).
+
+Chia đôi màn hình hiện hai kênh bất kỳ (`splitPanes` trong settings). Bấm kênh thứ ba trên rail → kênh đó thế
+chỗ khung đang dùng (`panes_with` trong `ui/main_window.rs`).
+
 ## Lotus Chat (tài khoản thứ hai)
 
 Zacord chạy song song hai tài khoản: **Zalo** (qua `zca-server`) và **Lotus Chat** (qua `../crates/locord-server`,

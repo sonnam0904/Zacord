@@ -72,11 +72,14 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/:sessionId/forward-message", post(forward_message))
         .route("/:sessionId/unread-mark", post(add_unread_mark).delete(remove_unread_mark))
         .route("/:sessionId/reminder", post(create_reminder).put(edit_reminder).delete(remove_reminder))
+        .route("/:sessionId/pinned-messages", get(list_pinned_messages))
+        .route("/:sessionId/pin-message", post(pin_message))
         .route("/:sessionId/reminders", get(list_reminders))
         .route("/:sessionId/reminders/inbox", get(reminders_inbox))
         .route("/:sessionId/send-card", post(send_card))
         .route("/:sessionId/send-bank-card", post(send_bank_card))
         .route("/:sessionId/group/disperse", post(disperse_group))
+        .route("/:sessionId/group/leave", post(leave_group))
         .route("/:sessionId/find-user", post(find_user_by_phone))
         .route("/:sessionId/find-user-by-link", post(crate::routes::user_link::find_user_by_link))
         .route("/:sessionId/friends", get(get_all_friend))
@@ -113,8 +116,6 @@ pub fn router() -> Router<Arc<AppState>> {
         // Hộp thư đến: Đề cập / Đã lên lịch / Lời mời kết bạn.
         .route("/:sessionId/mentions", get(super::inbox::mentions))
         .route("/:sessionId/me", get(super::inbox::me))
-        .route("/:sessionId/bank-accounts", get(super::inbox::list_bank_accounts).post(super::inbox::save_bank_account))
-        .route("/:sessionId/bank-accounts/:id", axum::routing::delete(super::inbox::delete_bank_account))
         .route("/:sessionId/scheduled", get(super::inbox::list_scheduled).post(super::inbox::add_scheduled))
         .route("/:sessionId/scheduled/:id", axum::routing::delete(super::inbox::delete_scheduled).patch(super::inbox::reschedule))
         .route("/:sessionId/friend-requests", get(super::inbox::friend_requests))
@@ -273,6 +274,20 @@ async fn get_conversations(
         );
     }
 
+    // Người nhắn riêng + nhóm gần đây: hỏi lại nền xem có đổi ảnh đại diện không.
+    let recent = |group: bool| -> Vec<String> {
+        conversations
+            .iter()
+            .filter(|c| (c.get("threadType").and_then(Value::as_i64).unwrap_or(0) == 1) == group)
+            .filter_map(|c| c.get("convId").and_then(Value::as_str).map(str::to_string))
+            .take(50)
+            .collect()
+    };
+    directory::refresh_stale(state.store.clone(), session.api.clone(), state.realtime.clone(), session_id.clone(), recent(false));
+    directory::refresh_stale_groups(
+        state.store.clone(), session.api.clone(), state.realtime.clone(), session_id.clone(), recent(true), false,
+    );
+
     ok(json!({ "conversations": conversations, "count": count }))
 }
 
@@ -322,6 +337,14 @@ struct MessagesQuery {
     limit: Option<i64>,
     #[serde(rename = "beforeTs")]
     before_ts: Option<i64>,
+    /// Lấy đoạn quanh một tin (id / cliMsgId) — nhảy tới tin cũ.
+    #[serde(rename = "aroundId")]
+    around_id: Option<String>,
+    #[serde(rename = "aroundCliId")]
+    around_cli_id: Option<String>,
+    /// Lấy trang tin mới hơn mốc này (cuộn xuống sau khi đã nhảy tới tin cũ).
+    #[serde(rename = "afterTs")]
+    after_ts: Option<i64>,
     /// Lọc loại tin, phân cách bằng dấu phẩy (vd "chat.photo,chat.video.msg"); có lọc → kèm `total`.
     types: Option<String>,
 }
@@ -443,9 +466,41 @@ async fn get_messages(
         .filter(|t| !t.is_empty())
         .collect();
     let mut conv = thread_id.clone();
-    let mut messages = state.store.list_messages_of_types(&uid, &conv, &types, limit, before_ts).await;
+    let (around, around_cli) = (q.around_id.unwrap_or_default(), q.around_cli_id.unwrap_or_default());
+    let after_ts = q.after_ts.unwrap_or(0);
+    let mut has_newer = None;
+    let mut messages = if !around.is_empty() || !around_cli.is_empty() {
+        let mut found = state.store.find_message(&uid, &conv, &around, &around_cli).await;
+        if found.is_none() {
+            if let Some(long) = state.store.resolve_user_send_id(&thread_id).await {
+                found = state.store.find_message(&uid, &long, &around, &around_cli).await;
+                conv = long;
+            }
+        }
+        match found.as_ref().and_then(|m| m.get("ts")).and_then(Value::as_i64) {
+            Some(ts) => {
+                let (mut list, more) = state.store.list_messages_after(&uid, &conv, ts, limit / 2).await;
+                list.extend(state.store.list_messages_of_types(&uid, &conv, &types, limit / 2, ts + 1).await);
+                has_newer = Some(more);
+                list
+            }
+            // Tin chưa đồng bộ về máy này.
+            None => return ok(json!({ "threadId": thread_id, "messages": [], "count": 0, "hasNewer": false })),
+        }
+    } else if after_ts > 0 {
+        if let Some(long) = state.store.resolve_user_send_id(&thread_id).await {
+            if state.store.newest_ts_of(&uid, &conv).await == 0 {
+                conv = long;
+            }
+        }
+        let (list, more) = state.store.list_messages_after(&uid, &conv, after_ts, limit).await;
+        has_newer = Some(more);
+        list
+    } else {
+        state.store.list_messages_of_types(&uid, &conv, &types, limit, before_ts).await
+    };
     // Hội thoại id NGẮN vừa được hợp nhất sang `userId` DÀI (client còn giữ id cũ) → đọc theo id dài.
-    if messages.is_empty() {
+    if messages.is_empty() && has_newer.is_none() {
         if let Some(long) = state.store.resolve_user_send_id(&thread_id).await {
             messages = state.store.list_messages_of_types(&uid, &long, &types, limit, before_ts).await;
             conv = long;
@@ -470,7 +525,24 @@ async fn get_messages(
         );
     }
 
-    ok(json!({ "threadId": thread_id, "messages": messages, "count": count, "total": total }))
+    // Người có mặt trong đoạn tin đang mở: hỏi lại nền xem có đổi ảnh đại diện không.
+    if types.is_empty() {
+        let mut people: Vec<String> = Vec::new();
+        for m in &messages {
+            let from = m.get("fromId").and_then(Value::as_str).unwrap_or("");
+            if !from.is_empty() && !people.iter().any(|p| p == from) {
+                people.push(from.to_string());
+            }
+        }
+        directory::refresh_stale(state.store.clone(), session.api.clone(), state.realtime.clone(), session_id.clone(), people);
+        if messages.iter().any(|m| m.get("threadType").and_then(Value::as_i64) == Some(1)) {
+            directory::refresh_stale_groups(
+                state.store.clone(), session.api.clone(), state.realtime.clone(), session_id.clone(), vec![conv.clone()], false,
+            );
+        }
+    }
+
+    ok(json!({ "threadId": thread_id, "messages": messages, "count": count, "total": total, "hasNewer": has_newer }))
 }
 
 /// `GET /:sessionId/events` — SSE live feed of this session's realtime events (currently
@@ -874,7 +946,8 @@ async fn get_user_info_by_user_id(
     }
     // Chỉ lưu danh bạ với cỡ avatar mặc định (không ghi đè URL avatar nhỏ bằng bản lớn).
     if avatar_size.is_none() && changed.as_object().map(|m| !m.is_empty()).unwrap_or(false) {
-        directory::store_user_info(&state.store, &changed).await;
+        let updated = directory::store_user_info(&state.store, &changed).await;
+        directory::announce_profiles(&state.store, &state.realtime, &session_id, &updated).await;
     }
     match v2 {
         Ok(result) => ok(json!({
@@ -966,7 +1039,9 @@ async fn get_group_info_by_id(
     match session.api.get_group_info(&group_id).await {
         Ok(result) => {
             // Cache tên + avatar nhóm để resolve hội thoại nhóm.
-            directory::store_group(&state.store, &group_id, &result).await;
+            if directory::store_group(&state.store, &group_id, &result).await {
+                directory::announce_groups(&state.store, &state.realtime, &session_id, std::slice::from_ref(&group_id)).await;
+            }
             let mut data = json!({ "groupId": group_id });
             if let (Value::Object(map), Value::Object(dest)) = (result, &mut data) {
                 for (k, v) in map {
@@ -1120,6 +1195,32 @@ async fn disperse_group(
     };
     match session.api.disperse_group(&group_id).await {
         Ok(_) => ok(json!({ "success": true, "message": "Group dispersed successfully" })),
+        Err(e) => api_err(e),
+    }
+}
+
+/// `POST /:sessionId/group/leave` — rời nhóm. Body: `{ groupId, silent? }` (silent mặc định false).
+async fn leave_group(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let b = body_or_empty(body);
+    let session = match require_session(&state, &session_id).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let group_id = match get_str(&b, "groupId") {
+        Some(v) => v,
+        None => return bad_request("Missing required parameter: groupId"),
+    };
+    let silent = b.get("silent").and_then(Value::as_bool).unwrap_or(false);
+    match session.api.leave_group(&group_id, silent).await {
+        // Zalo trả 200 kèm `memberError` khi nhóm từ chối (vd không còn là thành viên).
+        Ok(r) if r.get("memberError").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) => {
+            (StatusCode::BAD_GATEWAY, Json(json!({ "error": "Zalo từ chối yêu cầu rời nhóm này." }))).into_response()
+        }
+        Ok(_) => ok(json!({ "success": true, "message": "Left group" })),
         Err(e) => api_err(e),
     }
 }
@@ -2321,6 +2422,250 @@ fn query_is_group(t: &Option<String>) -> bool {
     matches!(t.as_deref(), Some("group") | Some("1"))
 }
 
+/// Mục trong bảng ghim → tin dạng GET /messages (đủ để hiện trên thanh ghim). None = mục không phải tin nhắn (ghi
+/// chú, bình chọn, nhắc hẹn).
+fn pinned_topic_message(topic: &Value, conv: &str, my_uid: &str, is_group: bool) -> Option<Value> {
+    let p = topic_params(topic)?;
+    let text = |k: &str| match p.get(k) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    let (msg_id, cli_msg_id) = (text("global_msg_id"), text("client_msg_id"));
+    if [&msg_id, &cli_msg_id].iter().all(|id| id.is_empty() || *id == "0") {
+        return None;
+    }
+    let from = match text("senderUid") {
+        id if id == "0" => my_uid.to_string(),
+        id => id,
+    };
+    let title = text("title");
+    let shown = if !title.is_empty() {
+        title
+    } else if !text("thumb").is_empty() {
+        "🖼 Hình ảnh".into()
+    } else {
+        "Tin nhắn".into()
+    };
+    // cliMsgId của Zalo thường là mốc thời gian (ms) lúc gửi → biết phải nạp lùi tới đâu khi nhảy tới tin.
+    let ts = cli_msg_id.parse::<i64>().ok().filter(|t| (1_300_000_000_000..4_000_000_000_000).contains(t)).unwrap_or(0);
+    Some(json!({
+        "convId": conv, "threadType": if is_group { 1 } else { 0 }, "msgId": msg_id, "cliMsgId": cli_msg_id, "fromId": from,
+        "name": text("senderName"), "type": "webchat", "msgType": 1, "content": shown, "ts": ts,
+    }))
+}
+
+/// `params` của một mục trên bảng ghim (Zalo trả chuỗi JSON hoặc object).
+fn topic_params(topic: &Value) -> Option<Value> {
+    match topic.get("params") {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+        Some(v) => Some(v.clone()),
+        None => None,
+    }
+}
+
+/// Bảng ghim của hội thoại: (các mục, version của bảng). Nhóm → `/api/board/pin/list`; chat riêng →
+/// `/api/friendboard/list` (mỗi mục có thể là chuỗi JSON).
+async fn pin_board(api: &zca::API, conv: &str, is_group: bool) -> Result<(Vec<Value>, Value), zca::errors::Error> {
+    let list = |v: Option<&Value>| -> Vec<Value> {
+        let parsed = match v {
+            Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+            Some(v) => v.clone(),
+            None => Value::Null,
+        };
+        parsed
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| match t {
+                Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                t => Some(t.clone()),
+            })
+            .collect()
+    };
+    if is_group {
+        let board = match api.get_pinned_topics(conv).await {
+            Ok(v) => v,
+            // 265 = "đã mới nhất" so với boardVersion 0 → nhóm chưa từng ghim gì.
+            Err(zca::errors::Error::Api(e)) if e.code == Some(265) => Value::Null,
+            Err(e) => return Err(e),
+        };
+        let items = list(["items", "topics"].iter().find_map(|k| board.get(*k).filter(|v| !v.is_null())));
+        Ok((items, board.get("boardVersion").cloned().unwrap_or(json!(0))))
+    } else {
+        let board = api.get_friend_pinned_topics(conv).await?;
+        let items = list(["data", "topics", "items"].iter().find_map(|k| board.get(*k).filter(|v| !v.is_null())));
+        Ok((items, board.get("version").cloned().unwrap_or(json!(0))))
+    }
+}
+
+/// `params` để ghim một tin (dạng GET /messages) — theo `getTopicDataFromMessage` của Zalo PC. Trả (params, emoji).
+fn pin_topic_params(m: &Value, my_uid: &str) -> (Value, &'static str) {
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let from = match text(m, "fromId") {
+        id if id.is_empty() || id == "0" => my_uid.to_string(),
+        id => id,
+    };
+    let mut p = json!({
+        "client_msg_id": text(m, "cliMsgId"), "global_msg_id": text(m, "msgId"),
+        "senderUid": from, "senderName": text(m, "name"),
+    });
+    let content = m.get("content").cloned().unwrap_or(Value::Null);
+    let thumb = ["thumb", "thumbUrl", "normalUrl", "href", "oriUrl"].iter().map(|k| text(&content, k)).find(|u| !u.is_empty()).unwrap_or_default();
+    let title = match &content {
+        Value::String(s) => s.clone(),
+        c => [text(c, "title"), text(c, "description"), text(c, "desc")].into_iter().find(|t| !t.is_empty()).unwrap_or_default(),
+    };
+    // msg_type = CLI_MSG_TYPE_* của Zalo PC.
+    let (msg_type, emoji) = match text(m, "type").as_str() {
+        "chat.photo" => (32, "🌄"),
+        "chat.doodle" => (37, "🌄"),
+        "chat.gif" => (49, "🌄"),
+        "chat.video.msg" => (44, "🎬"),
+        "share.file" => (46, "📎"),
+        "chat.sticker" => (36, "📌"),
+        "chat.voice" => (31, "📌"),
+        "chat.location.new" => (43, "📌"),
+        "chat.recommended" => (38, "📎"),
+        _ => (1, "📌"),
+    };
+    p["msg_type"] = json!(msg_type);
+    match msg_type {
+        32 | 37 | 49 | 44 => {
+            p["thumb"] = json!(thumb);
+            p["title"] = json!(title);
+        }
+        46 => {
+            p["title"] = json!(title);
+            p["extra"] = content.get("params").cloned().unwrap_or(Value::Null);
+        }
+        36 => p["extra"] = json!(content.to_string()),
+        38 => {
+            let action = text(&content, "action");
+            p["href"] = json!(text(&content, "href"));
+            p["thumb"] = json!(text(&content, "thumb"));
+            p["title"] = json!(title);
+            p["linkCaption"] = json!(title);
+            p["extra"] = json!(json!({ "action": action }).to_string());
+        }
+        _ => p["title"] = json!(title),
+    }
+    (p, emoji)
+}
+
+/// Mục trên bảng ghim ứng với tin (msgId / cliMsgId) — "0" và rỗng không dùng để so.
+fn find_pin_topic<'a>(items: &'a [Value], msg_id: &str, cli_msg_id: &str) -> Option<&'a Value> {
+    let same = |p: &Value, k: &str, id: &str| {
+        let v = match p.get(k) {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
+        !id.is_empty() && id != "0" && v == id
+    };
+    items.iter().find(|t| topic_params(t).is_some_and(|p| same(&p, "global_msg_id", msg_id) || same(&p, "client_msg_id", cli_msg_id)))
+}
+
+/// `GET /:sessionId/pinned-messages?threadId=&type=` — các tin đang ghim, theo thứ tự trên bảng ghim (nhóm lẫn chat riêng).
+async fn list_pinned_messages(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    Query(q): Query<ReminderQuery>,
+) -> Response {
+    let conv = match &q.thread_id {
+        Some(t) if !t.is_empty() => t.clone(),
+        _ => return bad_request("Missing required parameter: threadId"),
+    };
+    let session = match require_session(&state, &session_id).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let is_group = query_is_group(&q.thread_type);
+    let items = match pin_board(&session.api, &conv, is_group).await {
+        Ok((items, _)) => items,
+        Err(e) if is_group => return api_err(e),
+        // Bảng ghim chat riêng không phải tài khoản / hội thoại nào cũng có → coi như chưa ghim gì.
+        Err(e) => {
+            tracing::debug!("[Session {session_id}] bảng ghim chat riêng {conv}: {e}");
+            Vec::new()
+        }
+    };
+    let uid = session.api.get_context().uid.clone();
+    let mut messages = Vec::new();
+    for topic in &items {
+        let Some(m) = pinned_topic_message(topic, &conv, &uid, is_group) else { continue };
+        let id = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default();
+        // Có tin gốc trong kho → dùng nó (đủ loại nội dung, tên người gửi, thời điểm thật).
+        let stored = state.store.find_message(&uid, &conv, id("msgId"), id("cliMsgId")).await;
+        messages.push(stored.unwrap_or(m));
+    }
+    ok(json!({ "messages": messages }))
+}
+
+/// `POST /:sessionId/pin-message` — ghim / bỏ ghim một tin (bảng ghim của nhóm hoặc của chat riêng).
+/// Body: `{ threadId, type, msgId, cliMsgId, pin }` (pin mặc định true).
+async fn pin_message(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let b = body_or_empty(body);
+    let Some(conv) = get_str(&b, "threadId") else { return bad_request("Missing required parameter: threadId") };
+    let (msg_id, cli_msg_id) = (get_str(&b, "msgId").unwrap_or_default(), get_str(&b, "cliMsgId").unwrap_or_default());
+    if [&msg_id, &cli_msg_id].iter().all(|id| id.is_empty() || *id == "0") {
+        return bad_request("Missing required parameter: msgId / cliMsgId");
+    }
+    let pin = b.get("pin").and_then(Value::as_bool).unwrap_or(true);
+    let group = is_group(&b);
+    let session = match require_session(&state, &session_id).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let api = &session.api;
+    let uid = api.get_context().uid.clone();
+    let result = if pin {
+        let Some(m) = state.store.find_message(&uid, &conv, &msg_id, &cli_msg_id).await else {
+            return not_found("Không tìm thấy tin cần ghim");
+        };
+        let (params, emoji) = pin_topic_params(&m, &uid);
+        if group {
+            api.pin_group_message(&conv, &params, emoji).await
+        } else {
+            match pin_board(api, &conv, false).await {
+                Ok((_, version)) => api.pin_friend_message(&conv, &params, emoji, &version).await,
+                Err(e) => Err(e),
+            }
+        }
+    } else {
+        match pin_board(api, &conv, group).await {
+            Ok((items, version)) => match find_pin_topic(&items, &msg_id, &cli_msg_id) {
+                Some(t) => {
+                    let id = t.get("id").or_else(|| t.get("topicId")).cloned().unwrap_or(Value::Null);
+                    let ty = t.get("type").or_else(|| t.get("topicType")).and_then(Value::as_i64).unwrap_or(2);
+                    if group {
+                        api.unpin_group_topic(&conv, &id, ty, &version).await
+                    } else {
+                        api.unpin_friend_topic(&conv, &id, ty, &version).await
+                    }
+                }
+                None => Ok(Value::Null), // đã không còn trên bảng ghim
+            },
+            Err(e) => Err(e),
+        }
+    };
+    match result {
+        Ok(data) => {
+            let _ = state.realtime.send(crate::services::realtime::RealtimeEvent {
+                session_id: session_id.clone(),
+                event: "pinned_messages".to_string(),
+                data: json!({ "convId": conv }),
+            });
+            ok(json!({ "success": true, "pinned": pin, "data": data }))
+        }
+        Err(e) => api_err(e),
+    }
+}
+
 /// `GET /:sessionId/reminders?threadId=&type=` — danh sách nhắc hẹn của MỘT hội thoại (đã chuẩn hoá).
 async fn list_reminders(
     State(state): State<Arc<AppState>>,
@@ -3216,7 +3561,32 @@ pub(crate) fn now_ms_i64() -> i64 {
 
 #[cfg(test)]
 mod pinned_tests {
-    use super::parse_pinned;
+    use super::{parse_pinned, pinned_topic_message};
+
+    #[test]
+    fn pinned_topics_become_messages() {
+        let t = json!({ "id": "1", "params": "{\"global_msg_id\":\"77\",\"client_msg_id\":\"1766600000000\",\"senderUid\":\"0\",\"senderName\":\"An\",\"title\":\"họp 9h\"}" });
+        let m = pinned_topic_message(&t, "g1", "me", true).unwrap();
+        assert_eq!((&m["msgId"], &m["fromId"], &m["content"], &m["ts"]), (&json!("77"), &json!("me"), &json!("họp 9h"), &json!(1766600000000i64)));
+        assert!(pinned_topic_message(&json!({ "params": "{\"title\":\"ghi chú\"}" }), "g1", "me", true).is_none());
+        assert!(pinned_topic_message(&json!({ "params": {"global_msg_id": 0, "client_msg_id": "0"} }), "g1", "me", true).is_none());
+    }
+
+    #[test]
+    fn message_becomes_pin_topic_and_is_found_again() {
+        use super::{find_pin_topic, pin_topic_params};
+        let m = json!({ "msgId": "77", "cliMsgId": "1766600000000", "fromId": "0", "name": "An", "type": "webchat", "content": "họp 9h" });
+        let (p, emoji) = pin_topic_params(&m, "me");
+        assert_eq!((&p["global_msg_id"], &p["senderUid"], &p["title"], &p["msg_type"], emoji), (&json!("77"), &json!("me"), &json!("họp 9h"), &json!(1), "📌"));
+        let photo = json!({ "msgId": "78", "cliMsgId": "5", "fromId": "9", "type": "chat.photo", "content": { "href": "h", "thumb": "t", "title": "ảnh" } });
+        let (p, _) = pin_topic_params(&photo, "me");
+        assert_eq!((&p["thumb"], &p["title"], &p["msg_type"], &p["senderUid"]), (&json!("t"), &json!("ảnh"), &json!(32), &json!("9")));
+        let board = [json!({ "id": 1, "type": 0, "params": "{\"title\":\"ghi chú\"}" }), json!({ "id": 2, "type": 2, "params": p.to_string() })];
+        assert_eq!(find_pin_topic(&board, "78", "").unwrap()["id"], 2);
+        assert_eq!(find_pin_topic(&board, "0", "5").unwrap()["id"], 2);
+        assert!(find_pin_topic(&board, "0", "").is_none() && find_pin_topic(&board, "79", "6").is_none());
+    }
+
     use serde_json::json;
 
     #[test]

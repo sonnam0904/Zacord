@@ -592,6 +592,29 @@ async fn handle_event(
         ListenerEvent::Other { event, data } if event == "group_event" => {
             let act = data.get("act").and_then(Value::as_str).unwrap_or("").to_string();
             tracing::info!("[Session {session_id}] group_event: act={act}");
+            // Bảng ghim của nhóm đổi → client hỏi lại danh sách tin ghim. Đổi ảnh / tên nhóm → hỏi lại thông tin nhóm.
+            let pins = act.ends_with("pin_topic") || act == "remove_topic";
+            let info = act == "update_avatar" || act == "update";
+            if pins || info {
+                let inner = match data.get("data") {
+                    Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+                    Some(v) => v.clone(),
+                    None => Value::Null,
+                };
+                let group_id = value_to_str(inner.get("groupId").or_else(|| inner.get("group_id")));
+                if info && !group_id.is_empty() {
+                    crate::services::directory::refresh_stale_groups(
+                        state.store.clone(), api.clone(), state.realtime.clone(), session_id.to_string(), vec![group_id.clone()], true,
+                    );
+                }
+                if pins && !group_id.is_empty() {
+                    let _ = state.realtime.send(crate::services::realtime::RealtimeEvent {
+                        session_id: session_id.to_string(),
+                        event: "pinned_messages".to_string(),
+                        data: json!({ "convId": group_id }),
+                    });
+                }
+            }
             if let Some(msg) = group_event_message(state, uid, &data).await {
                 persist_and_publish(state, uid, session_id, msg).await;
             }

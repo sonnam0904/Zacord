@@ -507,6 +507,20 @@ impl ConversationInfoPanel {
         cx.notify();
     }
 
+    /// Người / nhóm đang xem vừa đổi ảnh đại diện hoặc tên: id → (tên, ảnh).
+    pub fn apply_identity(&mut self, changed: &std::collections::HashMap<String, (String, String)>, cx: &mut Context<Self>) {
+        let Some((name, avatar)) = changed.get(&self.id) else { return };
+        // Đã đặt biệt danh → giữ biệt danh.
+        if !name.is_empty() && super::conversation_list::conv_alias(self.client.kind(), &self.id).is_empty() {
+            self.name = name.clone();
+        }
+        if !avatar.is_empty() && self.avatar_url != *avatar {
+            // Ảnh cũ vẫn được vẽ tới khi ảnh mới tải xong.
+            self.avatar_fallback = std::mem::replace(&mut self.avatar_url, avatar.clone());
+        }
+        cx.notify();
+    }
+
     pub fn show_group(&mut self, group_id: String, name: String, avatar_url: String, cx: &mut Context<Self>) {
         self.mode = Mode::Group;
         self.id = group_id.clone();
@@ -571,8 +585,8 @@ impl ConversationInfoPanel {
         if self.id.is_empty() {
             return;
         }
-        let (client, id) = (self.client.clone(), self.id.clone());
-        ui::api(cx, move || client.bank_accounts(Some(&id)).map(|l| (id, l)), |this, result, cx| {
+        let (kind, id) = (self.client.kind(), self.id.clone());
+        ui::api(cx, move || ZcaClient::wallet().wallet_accounts(Some((kind, &id))).map(|l| (id, l)), |this, result, cx| {
             if let Ok((id, list)) = result {
                 if this.id == id {
                     this.bank_accounts = list;
@@ -599,7 +613,7 @@ impl ConversationInfoPanel {
                     .bg(rgb(theme::BG_RAIL))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::BG_HOVER)))
-                    .child(icons::icon("wallet", 18.0, theme::GREEN))
+                    .child(ui::bank_logo::bank_logo(&a.bin, &a.logo, &a.bank_label(), 28.0, cx))
                     .child(
                         div()
                             .flex_1()
@@ -687,7 +701,7 @@ impl ConversationInfoPanel {
         }
         self.media_loading = true;
         let before = if more { self.media_oldest_ts } else { 0 };
-        let page = if self.client.is_lotus() { LOTUS_MEDIA_PAGE } else { MEDIA_PAGE };
+        let page = if self.client.is_mtproto() { LOTUS_MEDIA_PAGE } else { MEDIA_PAGE };
         let limit = if more { page } else if self.media_expanded { self.media.len().clamp(MEDIA_PREVIEW, 100) } else { MEDIA_PREVIEW };
         let client = self.client.clone();
         ui::api(
@@ -720,7 +734,7 @@ impl ConversationInfoPanel {
                 }
                 // Hết kết quả → coi như đã tải đủ dù tổng đếm lệch (tin không hiển thị được). Không dựa vào
                 // "ít hơn limit": Lotus thường trả hụt vài tin mỗi trang (gộp album) dù còn nhiều trang.
-                let exhausted = msgs.is_empty() || (!this.client.is_lotus() && msgs.len() < limit);
+                let exhausted = msgs.is_empty() || (!this.client.is_mtproto() && msgs.len() < limit);
                 // Trang sau ("Tải thêm"): giữ tổng của trang đầu (Lotus chỉ đếm chính xác ở trang đầu).
                 let total = if more && this.media_total > 0 { this.media_total } else { total as usize };
                 this.media_total = if exhausted { this.media.len() } else { total.max(this.media.len()) };
@@ -736,7 +750,7 @@ impl ConversationInfoPanel {
         let client = self.client.clone();
         // Lotus: file / link lọc bằng messages.search trên máy chủ (đủ lịch sử + tổng số như app Lotus).
         // Zalo: lọc trong 200 tin gần nhất.
-        let lotus = client.is_lotus();
+        let lotus = client.is_mtproto();
         ui::api(
             cx,
             move || {
@@ -869,7 +883,7 @@ impl ConversationInfoPanel {
         self.shared_more_loading = true;
         let before = if link { self.links_oldest_ts } else { self.files_oldest_ts };
         let (client, thread_id) = (self.client.clone(), self.id.clone());
-        let lotus = client.is_lotus();
+        let lotus = client.is_mtproto();
         cx.notify();
         ui::api(
             cx,
@@ -1581,7 +1595,7 @@ impl ConversationInfoPanel {
 
     /// Dưới lưới ảnh: "Xem tất cả (N)" / "Tải thêm" / "Thu gọn".
     fn render_media_footer(&self, shown: usize, cx: &mut Context<Self>) -> AnyElement {
-        if self.client.is_lotus() {
+        if self.client.is_mtproto() {
             return self.render_lotus_media_footer(cx);
         }
         let total = self.media_total.max(self.media.len());
@@ -1689,7 +1703,7 @@ impl ConversationInfoPanel {
                     })),
             );
         }
-        if self.client.is_lotus() && self.files_has_more && !self.files.is_empty() {
+        if self.client.is_mtproto() && self.files_has_more && !self.files.is_empty() {
             body = body.child(self.more_button("files-more", false, cx));
         }
         body.into_any_element()
@@ -1753,7 +1767,7 @@ impl ConversationInfoPanel {
                     })),
             );
         }
-        if self.client.is_lotus() && self.links_has_more && !self.links.is_empty() {
+        if self.client.is_mtproto() && self.links_has_more && !self.links.is_empty() {
             body = body.child(self.more_button("links-more", true, cx));
         }
         body.into_any_element()
@@ -1962,7 +1976,7 @@ impl Render for ConversationInfoPanel {
                 })
                 .child(
                     Self::section("Thành viên")
-                        .when(self.client.is_lotus(), |d| d.child(self.render_invite_link(cx)))
+                        .when(self.client.is_mtproto(), |d| d.child(self.render_invite_link(cx)))
                         .child(self.render_rows(
                             "group-member",
                             &self.members,

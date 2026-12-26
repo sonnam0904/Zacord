@@ -144,8 +144,11 @@ pub struct Message {
     /// nguồn tin; server quy về một dạng để cùng người luôn cùng màu (khung chat ↔ sidebar).
     pub color_id: String,
     /// Tin của tài khoản Lotus Chat (nội dung theo định dạng phẳng của locord-server — xem
-    /// `bridge::lotus_content`). Client gắn cờ lúc parse; mặc định false = Zalo.
+    /// `bridge::lotus_content`). Client gắn cờ lúc parse; mặc định false = Zalo. Telegram (telecord-server)
+    /// phát cùng định dạng nên cũng mang cờ này — phân biệt kênh bằng `account`.
     pub lotus: bool,
+    /// Kênh chat của tin (client gắn lúc parse).
+    pub account: super::AccountKind,
     /// Tin chuyển tiếp: tên người gửi gốc (Lotus `forwardFrom`; "" = không phải tin chuyển tiếp).
     pub forward_from: String,
     /// Tag người do server chỉ rõ (Lotus `mentions[]`: {uid, text}) — (đoạn tên trong tin, uid), theo
@@ -153,6 +156,8 @@ pub struct Message {
     pub mentions: Vec<(String, String)>,
     /// Link gắn vào chữ (Lotus `links[]`: {text, url, nth}) — (chữ, url, lần xuất hiện thứ mấy trong tin, từ 0).
     pub links: Vec<(String, String, usize)>,
+    /// Tin ghim: tôi ghim riêng cho mình (server báo `pinOnlyMe`, hoặc ghim riêng lưu trên máy — `ui::local_pins`).
+    pub pin_only_me: bool,
 }
 
 impl Message {
@@ -194,6 +199,7 @@ impl Message {
                 c => c,
             },
             lotus: false,
+            account: super::AccountKind::Zalo,
             forward_from: jstr(o, "forwardFrom"),
             mentions: jarr(o, "mentions")
                 .iter()
@@ -205,6 +211,7 @@ impl Message {
                 .map(|l| (jstr(l, "text"), jstr(l, "url"), jnum(l, "nth").max(0) as usize))
                 .filter(|(t, u, _)| !t.is_empty() && !u.is_empty())
                 .collect(),
+            pin_only_me: jbool(o, "pinOnlyMe"),
         }
     }
 
@@ -227,6 +234,15 @@ pub struct Conversation {
     pub is_stranger: bool,  // true nếu DM với người CHƯA kết bạn → UI hiện nhãn "Người lạ"
     pub is_ignored: bool,   // Lotus: hội thoại ở tab "Mặc kệ" (Không làm phiền) → nhãn xám "Mặc kệ"
     pub is_convo: bool,     // Lotus: hội thoại dạng Convo (tab Convo; ở "tất cả" mang nhãn thư mục Convo)
+    /// Telegram: mốc hết tắt thông báo theo máy chủ (ms; 0 = đang bật, -1 = tắt tới khi bật lại / nằm trong Lưu
+    /// trữ) → tin chưa đọc tính vào nhóm "tắt âm" (badge xám), không thông báo.
+    pub muted_until: i64,
+    /// Telegram: kênh phát tin / bot / người ngoài danh bạ / nằm trong Lưu trữ — thư mục đồng bộ từ Telegram
+    /// lọc theo các loại này.
+    pub is_channel: bool,
+    pub is_bot: bool,
+    pub is_non_contact: bool,
+    pub is_archived: bool,
     /// Nhóm: tên người gửi tin cuối (`senderName`; "" = chưa biết) / tin cuối là của mình (`senderIsMe`).
     pub sender_name: String,
     pub sender_is_me: bool,
@@ -246,6 +262,11 @@ impl Conversation {
             is_stranger: jbool(o, "isStranger"),
             is_ignored: jbool(o, "isIgnored"),
             is_convo: jbool(o, "isConvo"),
+            muted_until: jnum(o, "mutedUntil"),
+            is_channel: jbool(o, "isChannel"),
+            is_bot: jbool(o, "isBot"),
+            is_non_contact: jbool(o, "isNonContact"),
+            is_archived: jbool(o, "isArchived"),
             sender_name: jstr(o, "senderName"),
             sender_is_me: jbool(o, "senderIsMe"),
         }

@@ -4,9 +4,10 @@
 // Zacord — Zalo + Discord. Frontend GPUI (UI clone Discord) trên backend zca-rs.
 // Bản chuyển đổi từ frontend Qt6 (../zacord).
 //
-//   zacord-gpui [base_url] [lotus_url]
-//     base_url   zca-server (Zalo)                 mặc định http://localhost:29467
-//     lotus_url  locord-server (Lotus Chat)        mặc định http://127.0.0.1:3003 (hoặc $ZACORD_LOTUS_URL)
+//   zacord-gpui [base_url] [lotus_url] [telegram_url]
+//     base_url      zca-server (Zalo)              mặc định http://localhost:29467
+//     lotus_url     locord-server (Lotus Chat)     mặc định http://127.0.0.1:3003 (hoặc $ZACORD_LOTUS_URL)
+//     telegram_url  telecord-server (Telegram)     mặc định http://127.0.0.1:3004 (hoặc $ZACORD_TELEGRAM_URL)
 
 mod bridge;
 mod clip_history;
@@ -66,6 +67,24 @@ fn main() {
         return;
     }
     debug_log::init();
+    // Khoá của Zacord nằm trong kho khoá của hệ điều hành; không mở được / máy không có kho → báo người dùng.
+    match zacord_keystore::get() {
+        Err(e) => {
+            log::error!("kho khoá: {e}");
+            bridge::lota_mirror::notify_user(e);
+        }
+        Ok(store) => {
+            log::info!("kho khoá: {:?}", store.backend());
+            let forced = std::env::var_os("ZACORD_KEYSTORE").is_some();
+            if *store.backend() == zacord_keystore::Backend::File && !forced && !settings::get_bool("keystoreFileWarned", false) {
+                settings::set("keystoreFileWarned", true.into());
+                bridge::lota_mirror::notify_user(
+                    "Máy này không có kho khoá (GNOME Keyring / KWallet) nên khoá đăng nhập của Zacord đang nằm trong một tệp thường. Hãy cài và bật kho khoá để an toàn hơn."
+                        .into(),
+                );
+            }
+        }
+    }
     // Không truyền base_url: bản macOS / Windows tự bật zca-server đi kèm (chọn cổng trống);
     // .deb (launcher bash truyền base_url); `cargo run` bản dev → bật server đã build trong repo (:29467).
     let base_url = match std::env::args().nth(1) {
@@ -91,11 +110,24 @@ fn main() {
             }
             None => format!("http://127.0.0.1:{}", server_launch::LOTUS_DEFAULT_PORT),
         });
+    // Backend Telegram (telecord-server): tham số thứ 3 > $ZACORD_TELEGRAM_URL > server đi kèm > mặc định.
+    let telegram_url = std::env::args()
+        .nth(3)
+        .or_else(|| std::env::var("ZACORD_TELEGRAM_URL").ok().filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| match server_launch::ensure_telegram_server() {
+            Some(Ok(url)) => url,
+            Some(Err(e)) => {
+                log::warn!("{e}");
+                format!("http://127.0.0.1:{}", server_launch::TELEGRAM_DEFAULT_PORT)
+            }
+            None => format!("http://127.0.0.1:{}", server_launch::TELEGRAM_DEFAULT_PORT),
+        });
 
     gpui_platform::application().with_assets(ui::icons::Assets).run(move |cx: &mut App| {
         ui::text_input::bind_keys(cx);
         cx.on_app_quit(|_| async { server_launch::shutdown() }).detach();
         ui::bind_global_keys(cx);
+        bridge::ZcaClient::set_wallet_server(&base_url);
         clip_history::init(bridge::ZcaClient::new(base_url.clone()), cx);
 
         // Dev: `ZACORD_WINDOW=1700x950` đặt cỡ cửa sổ ban đầu (mặc định 1100×720).
@@ -128,7 +160,7 @@ fn main() {
             if let Some(saved) = saved.filter(|_| on_x11) {
                 window_state::restore_x11(saved, window.scale_factor());
             }
-            cx.new(|cx| MainWindow::new(base_url.clone(), lotus_url.clone(), window, cx))
+            cx.new(|cx| MainWindow::new(base_url.clone(), lotus_url.clone(), telegram_url.clone(), window, cx))
         })
             .expect("không mở được cửa sổ chính");
 

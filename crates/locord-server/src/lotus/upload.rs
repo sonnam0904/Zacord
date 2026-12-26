@@ -34,6 +34,8 @@ pub enum Body {
 pub enum Media {
     Photo { w: i32, h: i32 },
     Gif { w: i32, h: i32 },
+    /// Ảnh động dạng MP4 không tiếng (kho ảnh động của Telegram).
+    Animation { w: i32, h: i32 },
     ImageFile { w: i32, h: i32 },
     File,
 }

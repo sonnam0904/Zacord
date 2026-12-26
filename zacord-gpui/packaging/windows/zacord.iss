@@ -25,7 +25,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; Nâng cấp khi app đang chạy → đóng app (và zca-server, locord-server) trước khi ghi đè.
+; Nâng cấp khi app đang chạy → đóng app (và zca-server, locord-server, telecord-server) trước khi ghi đè.
 CloseApplications=force
 
 [Languages]
@@ -38,6 +38,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#StageDir}\Zacord.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\zca-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\locord-server.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\telecord-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\zacord.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; Công cụ đi kèm (mpv, pdftoppm + DLL, 7-Zip) — Zacord.exe tự thêm {app}\tools vào PATH.
 Source: "{#StageDir}\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -54,4 +55,5 @@ Filename: "{app}\Zacord.exe"; Description: "{cm:LaunchProgram,Zacord}"; Flags: n
 ; Tắt zca-server còn chạy để gỡ được file.
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM zca-server.exe"; Flags: runhidden; RunOnceId: "KillServer"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM locord-server.exe"; Flags: runhidden; RunOnceId: "KillLotusServer"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM telecord-server.exe"; Flags: runhidden; RunOnceId: "KillTelegramServer"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM mpv.exe"; Flags: runhidden; RunOnceId: "KillMpv"

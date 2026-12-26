@@ -143,7 +143,7 @@ impl InboxNotifier {
             // Đề cập chưa bấm ✓ — ĐÚNG con số trên tab "Đề cập" của hộp thư. (Trước đây chỉ đếm đề cập
             // gửi sau mốc đã đọc của hội thoại → đã mở hội thoại là icon về 0 dù tab vẫn còn 2.)
             mentions: self.mention_items.len(),
-            bookmarks: bookmarks::list(self.client.is_lotus()).len(),
+            bookmarks: bookmarks::list(self.client.kind()).len(),
             reminders: self.reminders,
             scheduled: self.scheduled,
             requests: self.request_ids.len(),
@@ -159,9 +159,11 @@ impl InboxNotifier {
             ToastTarget::Mentions => "mentions",
             ToastTarget::Requests => "requests",
         };
-        // Tài khoản Lotus Chat: tiền tố tag → bấm thông báo thì MainWindow chuyển sang đúng tài khoản.
-        if self.client.is_lotus() {
-            crate::desktop_notify::notify(&format!("Lotus Chat · {title}"), &body, &format!("lotus:{tag}"));
+        // Kênh khác Zalo: tiền tố tag ("lotus:" / "telegram:") → bấm thông báo thì MainWindow chuyển sang đúng
+        // tài khoản.
+        let kind = self.client.kind();
+        if kind.is_mtproto() {
+            crate::desktop_notify::notify(&format!("{} · {title}", kind.service_name()), &body, &format!("{}:{tag}", kind.slug()));
         } else {
             crate::desktop_notify::notify(&title, &body, tag);
         }

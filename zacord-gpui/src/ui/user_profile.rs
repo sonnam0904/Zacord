@@ -374,6 +374,8 @@ impl UserProfileDialog {
                     Ok(url) if url.is_empty() => {
                         this.qr = QrState::Message(if this.client.is_lotus() {
                             "Người này chưa đặt tên người dùng Lotus nên chưa có mã QR"
+                        } else if this.client.kind() == crate::bridge::AccountKind::Telegram {
+                            "Người này chưa đặt tên người dùng Telegram (@username) nên chưa có mã QR"
                         } else {
                             "Không có mã QR"
                         })

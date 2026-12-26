@@ -8,6 +8,7 @@ pub mod client;
 pub mod bankcard;
 pub mod content;
 pub mod local_media;
+pub mod lota_mirror;
 pub mod lotus_content;
 pub mod peer_map;
 pub mod types;

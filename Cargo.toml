@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/zca", "crates/zca-server"]
+members = ["crates/zca", "crates/zca-server", "crates/zacord-keystore"]
 
 [workspace.package]
 version = "1.1.0"

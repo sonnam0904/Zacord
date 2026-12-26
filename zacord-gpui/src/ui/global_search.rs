@@ -481,7 +481,7 @@ impl GlobalSearch {
                 let name =
                     self.conv_list_for(hit.kind).read(cx).conv_info(&hit.conv_id).map(|(t, _, _)| t).unwrap_or_default();
                 cx.emit(GlobalSearchEvent::Jump(serde_json::json!({
-                    "account": if hit.kind == AccountKind::Lotus { "lotus" } else { "zalo" },
+                    "account": hit.kind.slug(),
                     "convId": hit.conv_id,
                     "type": if hit.ty == ThreadType::Group { "group" } else { "user" },
                     "name": name,

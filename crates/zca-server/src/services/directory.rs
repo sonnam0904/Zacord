@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use zca::API;
 
 use crate::services::realtime::{RealtimeEvent, RealtimeTx};
-use crate::services::store::Store;
+use crate::services::store::{same_picture, Store};
 
 /// `d.x` → String ("" nếu thiếu/null). Số cũng stringify.
 fn s(v: &Value, key: &str) -> String {
@@ -74,6 +74,7 @@ pub async fn store_friends(store: &Store, owner_uid: &str, friends: &[Value]) {
         return;
     }
     store.replace_contacts(owner_uid, &rows).await;
+    store.sync_short_id_avatars().await;
     tracing::info!("[directory] Lưu {} bạn bè cho {owner_uid}", rows.len());
 }
 
@@ -113,27 +114,127 @@ fn extract_members(group: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Lưu thông tin một nhóm (name/avatar) + danh sách thành viên.
-pub async fn store_group(store: &Store, group_id: &str, info: &Value) {
+/// Lưu thông tin một nhóm (name/avatar) + danh sách thành viên. Trả true nếu ảnh / tên khác bản đã lưu.
+pub async fn store_group(store: &Store, group_id: &str, info: &Value) -> bool {
     let group = unwrap_group(info, group_id);
-    store.upsert_group(group_id, &best_group_name(group), &best_avatar(group), Some(group)).await;
+    let (name, avatar) = (best_group_name(group), best_avatar(group));
+    let changed = store.resolve_group(group_id).await.is_none_or(|(old_name, old_avatar)| {
+        (!name.is_empty() && old_name != name) || (!avatar.is_empty() && !same_picture(&old_avatar, &avatar))
+    });
+    store.upsert_group(group_id, &name, &avatar, Some(group)).await;
     let members = extract_members(group);
     if !members.is_empty() {
         store.replace_group_members(group_id, &members).await;
     }
+    changed
 }
 
-/// Lưu các profile từ kết quả `/user-info` (`changed_profiles`: map uid → profile).
-pub async fn store_user_info(store: &Store, changed_profiles: &Value) {
+/// Lưu các profile từ kết quả `/user-info` (`changed_profiles`: map uid → profile). Trả các id vừa đổi ảnh / tên.
+pub async fn store_user_info(store: &Store, changed_profiles: &Value) -> Vec<String> {
+    let mut updated = Vec::new();
     if let Value::Object(map) = changed_profiles {
         for (uid, prof) in map {
             // uid trong map thường có hậu tố `_0` — bỏ để khớp from_id/conv_id.
             let clean = uid.split('_').next().unwrap_or(uid);
-            store
-                .upsert_profile(clean, &best_name(prof), &best_avatar(prof), &s(prof, "phoneNumber"), Some(prof))
-                .await;
+            updated.extend(store.refresh_profile(clean, &best_name(prof), &best_avatar(prof), &s(prof, "phoneNumber"), prof).await);
         }
     }
+    updated
+}
+
+/// Báo client đổi ảnh / tên tại chỗ cho các id vừa đổi.
+pub async fn announce_profiles(store: &Store, realtime: &RealtimeTx, session_id: &str, ids: &[String]) {
+    if !ids.is_empty() {
+        send_directory(realtime, session_id, build_payload(store, ids, &[]).await);
+    }
+}
+
+/// Như [`announce_profiles`] cho nhóm.
+pub async fn announce_groups(store: &Store, realtime: &RealtimeTx, session_id: &str, ids: &[String]) {
+    if !ids.is_empty() {
+        send_directory(realtime, session_id, build_payload(store, &[], ids).await);
+    }
+}
+
+/// Đã tới lúc hỏi lại `key` (người: id dài; nhóm: "g" + id) chưa; tới rồi thì ghi nhận là vừa hỏi.
+fn take_due(key: &str) -> bool {
+    use std::time::Instant;
+    static CHECKED: std::sync::Mutex<Option<std::collections::HashMap<String, Instant>>> = std::sync::Mutex::new(None);
+    let mut guard = CHECKED.lock().unwrap();
+    let checked = guard.get_or_insert_with(Default::default);
+    let due = checked.get(key).is_none_or(|at| at.elapsed() >= PROFILE_TTL);
+    if due {
+        checked.insert(key.to_string(), Instant::now());
+    }
+    due
+}
+
+/// Như [`refresh_stale`] cho nhóm. Zalo chỉ cho hỏi từng nhóm → mỗi lượt tối đa 15 nhóm, giãn cách; phần còn lại để
+/// lượt sau. `now` = vừa có sự kiện đổi thông tin nhóm → hỏi ngay, bỏ qua `PROFILE_TTL`.
+pub fn refresh_stale_groups(store: Store, api: Arc<API>, realtime: RealtimeTx, session_id: String, ids: Vec<String>, now: bool) {
+    tokio::spawn(async move {
+        let mut asked = 0;
+        for gid in ids {
+            if asked >= 15 {
+                break;
+            }
+            if gid.is_empty() || !(take_due(&format!("g{gid}")) || now) {
+                continue;
+            }
+            if asked > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            asked += 1;
+            match api.get_group_info(&gid).await {
+                Ok(info) => {
+                    if store_group(&store, &gid, &info).await {
+                        announce_groups(&store, &realtime, &session_id, &[gid]).await;
+                    }
+                }
+                Err(e) => tracing::debug!("[directory] làm mới nhóm lỗi: {e}"),
+            }
+        }
+    });
+}
+
+/// Hỏi lại hồ sơ của một người / nhóm sau chừng này (Zalo không báo khi ai đó đổi ảnh đại diện).
+const PROFILE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Hỏi lại NỀN ảnh + tên của những người đang hiện trên màn hình (mỗi người tối đa một lần mỗi `PROFILE_TTL`); ai đổi
+/// thì báo client.
+pub fn refresh_stale(store: Store, api: Arc<API>, realtime: RealtimeTx, session_id: String, ids: Vec<String>) {
+    tokio::spawn(async move {
+        let mut due: Vec<String> = Vec::new();
+        for id in ids {
+            let long = store.canonical_uid(&id).await;
+            // Id ngắn chưa biết id dài: Zalo không trả hồ sơ → để resolve_unknowns lo.
+            if long.len() <= 14 || due.len() >= 100 {
+                continue;
+            }
+            if take_due(&long) {
+                due.push(long);
+            }
+        }
+        let mut updated = Vec::new();
+        for chunk in due.chunks(50) {
+            let mut left: Vec<String> = chunk.to_vec();
+            if let Ok(r) = api.get_user_infos(chunk).await {
+                let found = &r["changed_profiles"];
+                if let Some(map) = found.as_object() {
+                    left.retain(|id| !map.keys().any(|k| k.split('_').next() == Some(id.as_str())));
+                }
+                updated.extend(store_user_info(&store, found).await);
+            }
+            // Người lạ / OA: endpoint bạn bè bỏ trống → hỏi endpoint v1.
+            if !left.is_empty() {
+                match api.get_profiles_v1(&left).await {
+                    Ok(r) => updated.extend(store_user_info(&store, &r).await),
+                    Err(e) => tracing::debug!("[directory] làm mới hồ sơ người lạ lỗi: {e}"),
+                }
+            }
+        }
+        announce_profiles(&store, &realtime, &session_id, &updated).await;
+    });
 }
 
 /// Best-effort: cập nhật tên người gửi từ `dName` trong tin đến (nếu có) để nhóm hiện tên ngay

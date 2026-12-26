@@ -115,8 +115,11 @@ async fn main() {
         .route("/clipboard/remove", axum::routing::post(routes::clipboard::remove))
         .route("/clipboard/clear", axum::routing::post(routes::clipboard::clear))
         .route("/clipboard/purge", axum::routing::post(routes::clipboard::purge))
+        .route("/wallet", get(routes::wallet::list).post(routes::wallet::save))
+        .route("/wallet/:id", axum::routing::delete(routes::wallet::remove))
         .nest("/session", routes::session::router())
         .with_state(state.clone());
+    let app = app.layer(axum::middleware::from_fn(require_token));
     let app = if loopback_only {
         app.layer(axum::middleware::from_fn(local_only))
     } else {
@@ -177,6 +180,21 @@ async fn local_only(
         next.run(req).await
     } else {
         (StatusCode::FORBIDDEN, Json(json!({ "success": false, "error": "Forbidden" }))).into_response()
+    }
+}
+
+/// Mọi request (trừ `/healthz`) phải mang mã của Zacord (header `X-Zacord-Token`, sinh từ khoá chính trong kho khoá của
+/// hệ điều hành) — chương trình khác trên máy, kể cả của người dùng khác, không gọi được API đọc / gửi tin.
+async fn require_token(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let token = TOKEN.get_or_init(|| zacord_keystore::get().map(|k| k.api_token()).unwrap_or_default());
+    let sent = req.headers().get("x-zacord-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if req.uri().path() == "/healthz" || (!token.is_empty() && zacord_keystore::same_token(sent.trim(), token)) {
+        next.run(req).await
+    } else {
+        (StatusCode::UNAUTHORIZED, Json(json!({ "success": false, "error": "Chỉ ứng dụng Zacord được gọi máy chủ này." }))).into_response()
     }
 }
 

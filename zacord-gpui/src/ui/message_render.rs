@@ -223,6 +223,8 @@ impl MessageView {
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 this.add_attachments(paths.paths().to_vec(), cx)
             }))
+            // Tin đã ghim.
+            .children(self.render_pin_bar(cx))
             // Danh sách tin (cuộn).
             .child(
                 div()
@@ -255,7 +257,8 @@ impl MessageView {
                                 .tooltip(ui::tip("Xuống tin nhắn mới nhất"))
                                 .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx))),
                         )
-                    }),
+                    })
+                    .children(self.render_pin_list(cx)),
             )
             // Thanh gợi ý sticker (hiện khi gõ text).
             .when(!self.suggest.is_empty(), |d| {
@@ -429,6 +432,192 @@ impl MessageView {
     }
 
     /// Khay file chờ gửi (phía trên ô nhập): mỗi file một thẻ — ảnh thì có thumbnail — kèm nút ✕.
+    /// Dòng tóm tắt một tin ghim: ảnh / video có chú thích thì hiện chú thích; gộp về một dòng.
+    fn pin_text(m: &crate::bridge::Message) -> (SharedString, String) {
+        let pc = crate::bridge::parse_content(m);
+        let caption = match pc.kind {
+            Kind::Photo => pc.title.trim(),
+            Kind::Video => pc.text.trim(),
+            _ => "",
+        };
+        let text = if caption.is_empty() { pc.summary() } else { format!("{} {caption}", if pc.kind == Kind::Photo { "🖼" } else { "🎬" }) };
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let thumb = if matches!(pc.kind, Kind::Photo | Kind::Video | Kind::Gif) { jxl_to_jpg(&pc.thumb_url) } else { String::new() };
+        (if text.is_empty() { "Tin nhắn".into() } else { text.into() }, thumb)
+    }
+
+    /// Thanh "Tin đã ghim" ở đầu khung chat (kiểu Telegram): bấm → cuộn tới tin đang hiện, rồi chuyển sang tin ghim
+    /// kế; từ 2 tin ghim có nút xổ danh sách.
+    fn render_pin_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let total = self.pins.len();
+        let ix = self.pin_ix.min(total.checked_sub(1)?);
+        let (text, thumb) = Self::pin_text(&self.pins[ix]);
+        let mut title = if total > 1 { format!("Tin đã ghim {}/{total}", ix + 1) } else { "Tin đã ghim".to_string() };
+        if self.pins[ix].pin_only_me {
+            title.push_str(" · riêng tôi");
+        }
+        // Vạch trái chia đoạn theo số tin ghim (tối đa 4 đoạn), đoạn sáng = vị trí tin đang hiện.
+        let segments = total.min(4);
+        let lit = ix * segments / total;
+        let marks = div().w(px(2.)).h(px(34.)).flex_none().flex().flex_col().gap(px(2.)).children((0..segments).map(|i| {
+            div().flex_1().rounded(px(1.)).bg(if i == lit { rgb(theme::BLURPLE).into() } else { theme::alpha(theme::BLURPLE, 0.35) })
+        }));
+        let open = self.pins_open;
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pl(px(14.))
+                .pr(px(12.))
+                .h(px(48.))
+                .bg(rgb(theme::BG_SIDEBAR))
+                .border_b_1()
+                .border_color(rgb(theme::BORDER))
+                .child(
+                    div()
+                        .id("pin-bar")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .cursor_pointer()
+                        .child(marks)
+                        .when(!thumb.is_empty(), |d| d.child(images::cover(&thumb, 34.0, 34.0, 4.0, cx)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme::BLURPLE))
+                                        .child(SharedString::from(title)),
+                                )
+                                .child(div().truncate().text_size(px(13.)).text_color(rgb(theme::TEXT_MUTED)).child(text)),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.jump_to_shown_pin(cx))),
+                )
+                .child(
+                    div()
+                        .id("pin-unpin")
+                        .size(px(30.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::BG_BTN_HOVER)))
+                        .child(icons::icon("pin", 16.0, theme::TEXT_MUTED))
+                        .tooltip(ui::tip("Bỏ ghim tin này"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.unpin_at(ix, cx))),
+                )
+                .when(total > 1, |d| {
+                    d.child(
+                        div()
+                            .id("pin-list-toggle")
+                            .size(px(30.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme::BG_BTN_HOVER)))
+                            .child(icons::icon(if open { "close" } else { "chevron-down" }, 18.0, theme::TEXT_MUTED))
+                            .tooltip(ui::tip(if open { "Đóng danh sách" } else { "Xem mọi tin đã ghim" }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pins_open = !this.pins_open;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Danh sách mọi tin ghim, xổ xuống dưới thanh ghim. Bấm một tin → cuộn tới tin đó.
+    fn render_pin_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.pins_open || self.pins.len() < 2 {
+            return None;
+        }
+        let mut list = div()
+            .id("pin-list")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .occlude()
+            .bg(rgb(theme::BG_SIDEBAR))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER))
+            .shadow_lg()
+            .py(px(4.));
+        for (ix, m) in self.pins.iter().enumerate() {
+            let (text, thumb) = Self::pin_text(m);
+            let who = if self.is_mine(m) { "Bạn".to_string() } else { m.sender_name.clone() };
+            let when = if m.ts > 0 { format!("{} {}", super::message_view::time_text(m.ts), super::message_view::day_key(m.ts)) } else { String::new() };
+            list = list.child(
+                div()
+                    .id(("pin-item", ix))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(14.))
+                    .py(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                    .child(icons::icon("pin", 14.0, theme::TEXT_MUTED))
+                    .when(!thumb.is_empty(), |d| d.child(images::cover(&thumb, 34.0, 34.0, 4.0, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .text_size(px(12.))
+                                    .child(div().min_w_0().truncate().text_color(rgb(theme::TEXT_BRIGHT)).child(SharedString::from(who)))
+                                    .child(div().flex_none().text_color(rgb(theme::TEXT_DIM)).child(SharedString::from(when)))
+                                    .when(m.pin_only_me, |d| d.child(div().flex_none().text_color(rgb(theme::BLURPLE)).child("riêng tôi"))),
+                            )
+                            .child(div().truncate().text_size(px(13.)).text_color(rgb(theme::TEXT_MUTED)).child(text)),
+                    )
+                    .child(
+                        div()
+                            .id(("pin-item-unpin", ix))
+                            .size(px(26.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(rgb(theme::BG_BTN_HOVER)))
+                            .child(icons::icon("close", 14.0, theme::TEXT_MUTED))
+                            .tooltip(ui::tip("Bỏ ghim tin này"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.unpin_at(ix, cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.jump_to_pin(ix, cx))),
+            );
+        }
+        Some(list.into_any_element())
+    }
+
     fn render_attachment_tray(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.attachments.is_empty() {
             return None;
@@ -2637,6 +2826,10 @@ impl MessageView {
         let has_text = !row.text.is_empty();
         let has_ids = !row.msg.msg_id.is_empty() || !row.msg.cli_msg_id.is_empty();
         let has_msg_id = !row.msg.msg_id.is_empty();
+        // Ghim: tin đã lên máy chủ (có id), không phải dòng hệ thống / tin đã thu hồi.
+        let pinned = self.is_pinned(&row.msg);
+        let can_pin = has_ids && !matches!(row.pc.kind, Kind::System | Kind::Empty);
+        let private_native = self.client.has_private_pins(self.ty);
         // Thu hồi: chỉ tin của mình; tin báo cuộc gọi không thu hồi được.
         let mine = self.is_mine(&row.msg) && row.pc.kind != Kind::Call;
         let from_id = row.msg.from_id.clone();
@@ -2744,11 +2937,41 @@ impl MessageView {
                     .child(Self::menu_item("menu-copy", "copy", copy_label, has_text).when(has_text, |d| {
                         d.on_click(act!(cx, move |this: &mut Self, cx: &mut Context<Self>| this.copy_text(uid, cx)))
                     }))
-                    // Chưa có API ghim tin (cần luồng ghim board/pinv2) → vô hiệu.
-                    .child(
-                        Self::menu_item("menu-pin", "pin", "Ghim Tin Nhắn", false)
-                            .tooltip(ui::tip("Cần luồng ghim board (board/pinv2) — chưa port")),
-                    )
+                    // Đang ghim → bỏ ghim ngay; chưa ghim → xổ hai lựa chọn "cho mọi người" / "cho riêng tôi".
+                    .child(if pinned {
+                        Self::menu_item("menu-pin", "pin", "Bỏ Ghim Tin Nhắn", true)
+                            .on_click(act!(cx, move |this: &mut Self, cx: &mut Context<Self>| this.unpin_message(uid, cx)))
+                    } else {
+                        Self::menu_item("menu-pin", "pin", "Ghim Tin Nhắn", can_pin).when(can_pin, |d| {
+                            d.child(icons::icon(
+                                if menu.sub == Submenu::Pin { "chevron-down" } else { "chevron-right" },
+                                14.0,
+                                theme::TEXT_DIM,
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_submenu(Submenu::Pin, cx)))
+                        })
+                    })
+                    .when(menu.sub == Submenu::Pin && !pinned && can_pin, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .pl(px(12.))
+                                .child(
+                                    Self::menu_item("menu-pin-all", "", "Ghim cho mọi người", true)
+                                        .on_click(act!(cx, move |this: &mut Self, cx: &mut Context<Self>| this.pin_message(uid, false, cx))),
+                                )
+                                .child(
+                                    Self::menu_item("menu-pin-me", "", "Ghim cho riêng tôi", true)
+                                        .tooltip(ui::tip(if private_native {
+                                            "Chỉ bạn thấy tin ghim này"
+                                        } else {
+                                            "Chỉ bạn thấy — kênh này không có ghim riêng nên Zacord lưu trên máy này"
+                                        }))
+                                        .on_click(act!(cx, move |this: &mut Self, cx: &mut Context<Self>| this.pin_message(uid, true, cx))),
+                                ),
+                        )
+                    })
                     .child(
                         Self::menu_item(
                             "menu-bookmark",

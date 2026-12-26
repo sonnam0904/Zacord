@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build Zacord (GPUI) thành một gói .deb (GUI + backend zca-server (Zalo) + locord-server (Lotus Chat)
-# + launcher + icon). GUI tự bật locord-server đặt cạnh nó (src/server_launch.rs).
+# + telecord-server (Telegram) + launcher + icon). GUI tự bật locord-server / telecord-server đặt cạnh nó
+# (src/server_launch.rs).
 #
 #   ./zacord-gpui/packaging/build-deb.sh [patch|minor|major|none|X.Y.Z[-pre]]
 #
@@ -58,25 +59,30 @@ DEB_VERSION="${VERSION/-/\~}"
 ARCH="$(dpkg --print-architecture)"
 PKG="$BUILD/zacord-gpui_${DEB_VERSION}_${ARCH}"
 
-echo "▶ [1/4] Build backend zca-server — Zalo (release)..."
+echo "▶ [1/5] Build backend zca-server — Zalo (release)..."
 ( cd "$ROOT" && cargo build --release -p zca-server )
 
-echo "▶ [2/4] Build backend locord-server — Lotus Chat (release)..."
+echo "▶ [2/5] Build backend locord-server — Lotus Chat (release)..."
 ( cd "$ROOT/crates/locord-server" && env -u CARGO_TARGET_DIR cargo build --release )
 
-echo "▶ [3/4] Build GUI (release)..."
+echo "▶ [3/5] Build backend telecord-server — Telegram (release)..."
+( cd "$ROOT/crates/telecord-server" && env -u CARGO_TARGET_DIR cargo build --release )
+
+echo "▶ [4/5] Build GUI (release)..."
 ( cd "$SRC" && cargo build --release )
 
 BUILT="$("$SRC/target/release/zacord-gpui" --version)"
 echo "  GUI: $BUILT"
 [[ "$BUILT" == "zacord-gpui $VERSION"* ]] || { echo "✗ binary báo phiên bản khác Cargo.toml ($VERSION)" >&2; exit 1; }
 
-echo "▶ [4/4] Đóng gói .deb (dpkg-deb)..."
-# Layout: /usr/bin/zacord (launcher) · /usr/lib/zacord/{zacord-bin, zca-server, locord-server} · .desktop + icon hicolor.
+echo "▶ [5/5] Đóng gói .deb (dpkg-deb)..."
+# Layout: /usr/bin/zacord (launcher) · /usr/lib/zacord/{zacord-bin, zca-server, locord-server, telecord-server}
+# · .desktop + icon hicolor.
 rm -rf "$PKG"
 install -Dm755 "$SRC/target/release/zacord-gpui"   "$PKG/usr/lib/zacord/zacord-bin"
 install -Dm755 "$ROOT/target/release/zca-server"   "$PKG/usr/lib/zacord/zca-server"
 install -Dm755 "$ROOT/crates/locord-server/target/release/locord-server" "$PKG/usr/lib/zacord/locord-server"
+install -Dm755 "$ROOT/crates/telecord-server/target/release/telecord-server" "$PKG/usr/lib/zacord/telecord-server"
 install -Dm755 "$SRC/packaging/zacord-launcher.sh" "$PKG/usr/bin/zacord"
 install -Dm644 "$SRC/packaging/zacord.desktop"     "$PKG/usr/share/applications/zacord.desktop"
 for sz in 16 24 32 48 64 128 256 512; do
@@ -99,11 +105,12 @@ Architecture: $ARCH
 Maintainer: Zacord <noreply@local>
 Installed-Size: $(du -sk "$PKG/usr" | cut -f1)
 Depends: libc6, libgcc-s1, liblzma5, libxcb1, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, curl, ca-certificates, mpv, poppler-utils, fonts-noto-core, fonts-noto-color-emoji, 7zip | p7zip-full
-Recommends: libreoffice-writer-nogui | libreoffice-writer, libreoffice-calc-nogui | libreoffice-calc, libreoffice-impress-nogui | libreoffice-impress
+Recommends: gnome-keyring | kwalletmanager | kwalletd6 | kwalletd5 | keepassxc, libreoffice-writer-nogui | libreoffice-writer, libreoffice-calc-nogui | libreoffice-calc, libreoffice-impress-nogui | libreoffice-impress
 Conflicts: zacord
-Description: Zalo + Lotus Chat client with a Discord-style UI (GPUI)
- Zacord — giao diện kiểu Discord cho Zalo và Lotus Chat, viết bằng Rust + GPUI.
- Gói gồm GUI, backend zca-server (Zalo), locord-server (Lotus Chat) và launcher tự khởi động backend.
+Description: Zalo + Lotus Chat + Telegram client with a Discord-style UI (GPUI)
+ Zacord — giao diện kiểu Discord cho Zalo, Lotus Chat và Telegram, viết bằng Rust + GPUI.
+ Gói gồm GUI, backend zca-server (Zalo), locord-server (Lotus Chat), telecord-server (Telegram) và launcher
+ tự khởi động backend.
  Build: $BUILT
 CONTROL
 mkdir -p "$OUT"

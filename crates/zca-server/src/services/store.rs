@@ -72,9 +72,17 @@ impl Store {
         vault::init()?;
         migrate(&conn)?;
         encrypt_legacy(&conn)?;
+        // Kênh nguồn của mục trong bảng ví cũ (bản sao lưu mang theo; ví cũ chỉ có Zalo).
+        if conn.prepare("SELECT kind FROM bank_accounts LIMIT 1").is_err() {
+            conn.execute("ALTER TABLE bank_accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'zalo'", [])?;
+        }
+        // Phiên đã đăng xuất ở các bản trước (chỉ đánh dấu, còn giữ cookie) → xoá hẳn.
+        conn.execute("DELETE FROM credentials WHERE deleted_at IS NOT NULL", [])?;
 
         tracing::info!("SQLite Connected: {path}");
-        Ok(Store { conn: Arc::new(Mutex::new(conn)) })
+        let store = Store { conn: Arc::new(Mutex::new(conn)) };
+        store.wallet_import_legacy();
+        Ok(store)
     }
 
     // ---- meta key/value ------------------------------------------------------------------
@@ -204,6 +212,7 @@ impl Store {
     pub fn snapshot_to(&self, out: &Path, clip_password: Option<&str>) -> Result<usize, String> {
         let _ = std::fs::remove_file(out);
         let clips = if clip_password.is_some() { self.clip_list() } else { Vec::new() };
+        let wallet = self.wallet_list();
         {
             let conn = self.conn.lock().unwrap();
             conn.execute("VACUUM INTO ?1", params![out.to_string_lossy()])
@@ -211,9 +220,28 @@ impl Store {
         }
         let snap = Connection::open(out).map_err(|e| format!("Không mở được bản chụp database: {e}"))?;
         snap.execute_batch(
-            "DELETE FROM credentials; DELETE FROM meta; DELETE FROM scheduled_messages; DELETE FROM clipboard_history;",
+            "DELETE FROM credentials; DELETE FROM meta; DELETE FROM scheduled_messages; DELETE FROM clipboard_history;
+             DELETE FROM wallet; DELETE FROM bank_accounts;",
         )
         .map_err(|e| format!("Không làm sạch được bản chụp database: {e}"))?;
+        // Ví QR mã hoá bằng khoá của máy này: có mật khẩu → mã hoá lại bằng mật khẩu; không có → để dạng đọc được như
+        // tin nhắn trong bản sao lưu (máy khác mới khôi phục được).
+        if clip_password.is_none() {
+            for v in &wallet {
+                let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                snap.execute(
+                    "INSERT INTO bank_accounts (uid, kind, conv_id, thread_type, bank_bin, bank_name, account, holder, amount, purpose,
+                         vietqr, qr_image, logo, label, source_msg_id, source_cli_msg_id, created_at)
+                     VALUES (?1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+                    params![
+                        s("kind"), s("convId"), v["threadType"].as_i64().unwrap_or(0), s("bin"), s("bankName"), s("account"), s("holder"),
+                        s("amount"), s("purpose"), s("vietqr"), s("qrImage"), s("logo"), s("label"), s("msgId"), s("cliMsgId"),
+                        v["createdAt"].as_i64().unwrap_or(0)
+                    ],
+                )
+                .map_err(|e| format!("Không ghi được Ví QR vào bản sao lưu: {e}"))?;
+            }
+        }
         if let Some(password) = clip_password {
             let salt = vault::BackupCipher::random_salt();
             let cipher = vault::BackupCipher::new(password, &salt, vault::BACKUP_KDF_ITERS);
@@ -222,8 +250,12 @@ impl Store {
                     "CREATE TABLE backup_info (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                      CREATE TABLE backup_clipboard (content TEXT NOT NULL, ts INTEGER NOT NULL,
                                                     pinned INTEGER NOT NULL, external INTEGER NOT NULL);
+                     CREATE TABLE backup_wallet (content TEXT NOT NULL);
                      BEGIN;",
                 )?;
+                for v in &wallet {
+                    snap.execute("INSERT INTO backup_wallet (content) VALUES (?1)", params![cipher.encrypt("backup:wallet", &v.to_string())])?;
+                }
                 use base64::Engine as _;
                 let info = [
                     ("kdf", "pbkdf2-hmac-sha512".to_string()),
@@ -301,6 +333,31 @@ impl Store {
         Ok(n)
     }
 
+    /// Số mục Ví QR được bảo vệ bằng mật khẩu trong bản sao lưu.
+    pub fn backup_wallet_count(backup: &Path) -> i64 {
+        Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|c| c.query_row("SELECT COUNT(*) FROM backup_wallet", [], |r| r.get(0)))
+            .unwrap_or(0)
+    }
+
+    /// Đưa Ví QR được bảo vệ bằng mật khẩu trong bản sao lưu vào ví của máy này. Trả số mục mới (đã có thì giữ nguyên).
+    pub fn restore_wallet_from(&self, backup: &Path, cipher: &vault::BackupCipher) -> Result<usize, String> {
+        let conn = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("Không mở được database sao lưu: {e}"))?;
+        // Bản sao lưu của phiên bản trước không có bảng này (Ví QR nằm ở bank_accounts, merge_from lo).
+        let Ok(mut stmt) = conn.prepare("SELECT content FROM backup_wallet") else { return Ok(0) };
+        let rows: Vec<String> = stmt.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.flatten().collect();
+        let mut known: std::collections::HashSet<String> = self.wallet_list().iter().map(wallet_key).collect();
+        let mut n = 0;
+        for content in rows {
+            let v: Value = serde_json::from_str(&cipher.decrypt("backup:wallet", &content)?).map_err(|e| e.to_string())?;
+            if known.insert(wallet_key(&v)) && self.wallet_save(&v).is_some() {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
     /// Gộp dữ liệu từ một DB sao lưu (`snapshot_to` của máy khác / lần trước) vào DB này. Bản ghi ĐÃ CÓ
     /// được giữ nguyên (tin nhắn khoá theo uid + hội thoại + cliMsgId → không bao giờ nhân đôi), chỉ thêm
     /// cái còn thiếu → dùng được cùng/xen kẽ với đồng bộ từ điện thoại theo thứ tự bất kỳ. Mốc đã đọc lấy
@@ -357,7 +414,13 @@ impl Store {
             Ok(Value::Object(added))
         })();
         let _ = conn.execute("DETACH DATABASE bak", []);
-        result
+        drop(conn);
+        // Ví QR trong bản sao lưu vừa vào bảng trung chuyển → đưa vào ví đã mã hoá; báo đúng số mục mới.
+        let wallet = self.wallet_import_legacy();
+        result.map(|mut added| {
+            added["bank_accounts"] = json!(wallet);
+            added
+        })
     }
 
     /// Các tài khoản (uid) có tin trong DB.
@@ -533,15 +596,14 @@ impl Store {
         self.read_credentials(session_id).await.is_some()
     }
 
-    /// `softDeleteCredentials(sessionId)` — mark `deleted_at` (kept for traceability).
+    /// Đăng xuất: xoá hẳn cookie + imei của phiên (không giữ lại bản mã của phiên đã bỏ).
     pub async fn soft_delete_credentials(&self, session_id: &str) {
-        let ts = now_ms();
         let conn = self.conn.lock().unwrap();
         match conn.execute(
-            "UPDATE credentials SET deleted_at = ?2, updated_at = ?2 WHERE session_id = ?1",
-            params![session_id, ts],
+            "DELETE FROM credentials WHERE session_id = ?1",
+            params![session_id],
         ) {
-            Ok(_) => tracing::info!("[Session {session_id}] Credentials soft deleted (SQLite)"),
+            Ok(_) => tracing::info!("[Session {session_id}] Credentials deleted (SQLite)"),
             Err(e) => tracing::error!("[Session {session_id}] Error soft deleting credentials: {e}"),
         }
     }
@@ -1118,6 +1180,53 @@ impl Store {
                 raw          = COALESCE(excluded.raw, profiles.raw),
                 updated_at   = excluded.updated_at",
             params![uid, display_name, avatar_url, phone, raw_s, now],
+        );
+    }
+
+    /// Lưu hồ sơ vừa hỏi Zalo rồi chép ảnh + tên sang MỌI hàng của cùng người (Zalo dùng hai id: tin trong nhóm mang id
+    /// ngắn, hội thoại / hồ sơ mang id dài — mỗi id một hàng). Trả các id vừa đổi ẢNH hoặc tên so với bản đã lưu.
+    pub async fn refresh_profile(&self, uid: &str, name: &str, avatar: &str, phone: &str, raw: &Value) -> Vec<String> {
+        if uid.is_empty() {
+            return Vec::new();
+        }
+        let long = match raw.get("userId") {
+            Some(Value::String(s)) if !s.is_empty() && s != "0" => s.clone(),
+            Some(Value::Number(n)) if n.as_u64() != Some(0) => n.to_string(),
+            _ => uid.to_string(),
+        };
+        let old: Vec<(String, String, String)> = {
+            let conn = self.conn.lock().unwrap();
+            let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT uid, display_name, avatar_url FROM profiles
+                 WHERE uid IN (?1, ?2) OR CAST(json_extract(raw,'$.userId') AS TEXT) = ?2",
+            ) else {
+                return Vec::new();
+            };
+            let rows = stmt.query_map(params![uid, long], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+            rows.map(|it| it.flatten().collect()).unwrap_or_default()
+        };
+        self.upsert_profile(uid, name, avatar, phone, Some(raw)).await;
+        for (id, ..) in old.iter().filter(|(id, ..)| id != uid) {
+            self.upsert_profile(id, name, avatar, phone, None).await;
+        }
+        if !avatar.is_empty() {
+            let conn = self.conn.lock().unwrap();
+            let _ = conn.execute("UPDATE contacts SET avatar_url = ?2 WHERE uid = ?1", params![long, avatar]);
+        }
+        old.into_iter()
+            .filter(|(_, n, a)| (!name.is_empty() && n != name) || (!avatar.is_empty() && !same_picture(a, avatar)))
+            .map(|(id, ..)| id)
+            .collect()
+    }
+
+    /// Danh bạ vừa nạp chỉ ghi vào hàng id dài → chép ảnh sang hàng id ngắn của cùng người.
+    pub async fn sync_short_id_avatars(&self) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "UPDATE profiles SET avatar_url = (SELECT l.avatar_url FROM profiles l WHERE l.uid = CAST(json_extract(profiles.raw,'$.userId') AS TEXT))
+             WHERE EXISTS (SELECT 1 FROM profiles l WHERE l.uid = CAST(json_extract(profiles.raw,'$.userId') AS TEXT)
+                           AND l.uid <> profiles.uid AND l.avatar_url <> '' AND l.avatar_url <> profiles.avatar_url)",
+            [],
         );
     }
 
@@ -1736,83 +1845,129 @@ impl Store {
 
     // ---- Ví QR (tài khoản ngân hàng đã lưu) ---------------------------------------------------
 
-    /// Lưu (hoặc cập nhật nếu trùng hội thoại + ngân hàng + STK + số tiền + nội dung). Trả id.
-    pub async fn save_bank_account(&self, uid: &str, v: &Value) -> Option<i64> {
-        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let account = s("account");
-        if account.is_empty() {
-            return None;
-        }
+    // Ví chung của máy, không theo tài khoản chat nào. Mỗi mục là một JSON mã hoá trọn (services::vault); ngoài bản mã
+    // chỉ có mã băm HMAC để nhận ra mục trùng và thời điểm lưu.
+
+    /// Lưu (hoặc bổ sung nếu trùng nguồn + ngân hàng + STK + số tiền + nội dung). Trả id.
+    pub fn wallet_save(&self, v: &Value) -> Option<i64> {
+        let mut item = wallet_item(v)?;
+        let key = vault::clip_hash(&wallet_key(&item));
         let conn = self.conn.lock().unwrap();
+        let old = conn
+            .query_row("SELECT content, created_at FROM wallet WHERE key_hash = ?1", params![key], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
+            .optional()
+            .ok()?;
+        let mut created = v.get("createdAt").and_then(Value::as_i64).filter(|t| *t > 0).unwrap_or_else(now_ms);
+        if let Some((content, at)) = old {
+            created = at;
+            // Lần lưu mới để trống ô nào thì giữ giá trị cũ của ô đó.
+            let old: Value = vault::decrypt(Purpose::Wallet, &key, &content).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            for (k, value) in item.as_object_mut()? {
+                if value.as_str() == Some("") {
+                    if let Some(kept) = old.get(k) {
+                        *value = kept.clone();
+                    }
+                }
+            }
+        }
         conn.execute(
-            "INSERT INTO bank_accounts (uid, conv_id, thread_type, bank_bin, bank_name, account, holder, amount, purpose,
-                 vietqr, qr_image, logo, label, source_msg_id, source_cli_msg_id, created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
-             ON CONFLICT(uid, conv_id, bank_bin, account, amount, purpose) DO UPDATE SET
-                bank_name = CASE WHEN excluded.bank_name <> '' THEN excluded.bank_name ELSE bank_name END,
-                holder    = CASE WHEN excluded.holder    <> '' THEN excluded.holder    ELSE holder    END,
-                vietqr    = CASE WHEN excluded.vietqr    <> '' THEN excluded.vietqr    ELSE vietqr    END,
-                qr_image  = CASE WHEN excluded.qr_image  <> '' THEN excluded.qr_image  ELSE qr_image  END,
-                logo      = CASE WHEN excluded.logo      <> '' THEN excluded.logo      ELSE logo      END,
-                label     = CASE WHEN excluded.label     <> '' THEN excluded.label     ELSE label     END",
-            params![
-                uid,
-                s("convId"),
-                v.get("threadType").and_then(Value::as_i64).unwrap_or(0),
-                s("bin"),
-                s("bankName"),
-                account,
-                s("holder"),
-                s("amount"),
-                s("purpose"),
-                s("vietqr"),
-                s("qrImage"),
-                s("logo"),
-                s("label"),
-                s("msgId"),
-                s("cliMsgId"),
-                chrono::Utc::now().timestamp_millis()
-            ],
+            "INSERT INTO wallet (key_hash, content, created_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key_hash) DO UPDATE SET content = excluded.content",
+            params![key, vault::encrypt(Purpose::Wallet, &key, &item.to_string()), created],
         )
         .ok()?;
-        conn.query_row(
-            "SELECT id FROM bank_accounts WHERE uid=?1 AND conv_id=?2 AND bank_bin=?3 AND account=?4 AND amount=?5 AND purpose=?6",
-            params![uid, s("convId"), s("bin"), account, s("amount"), s("purpose")],
-            |r| r.get(0),
-        )
-        .ok()
+        conn.query_row("SELECT id FROM wallet WHERE key_hash = ?1", params![key], |r| r.get(0)).ok()
     }
 
-    /// Tài khoản đã lưu (mới nhất trước); `conv_id` = Some → chỉ của hội thoại đó.
-    pub async fn bank_accounts(&self, uid: &str, conv_id: Option<&str>) -> Vec<Value> {
+    /// Mọi mục trong ví, mới nhất trước. Mục không giải mã được bị bỏ qua (vẫn giữ trong DB).
+    pub fn wallet_list(&self) -> Vec<Value> {
         let conn = self.conn.lock().unwrap();
-        let sql = format!(
-            "SELECT id, conv_id, thread_type, bank_bin, bank_name, account, holder, amount, purpose, vietqr, qr_image,
-                    logo, label, source_msg_id, source_cli_msg_id, created_at
-             FROM bank_accounts WHERE uid = ?1 {} ORDER BY created_at DESC",
-            if conv_id.is_some() { "AND conv_id = ?2" } else { "" }
-        );
-        let Ok(mut stmt) = conn.prepare(&sql) else { return Vec::new() };
-        let map = |r: &rusqlite::Row| -> rusqlite::Result<Value> {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?, "convId": r.get::<_, String>(1)?, "threadType": r.get::<_, i64>(2)?,
-                "bin": r.get::<_, String>(3)?, "bankName": r.get::<_, String>(4)?, "account": r.get::<_, String>(5)?,
-                "holder": r.get::<_, String>(6)?, "amount": r.get::<_, String>(7)?, "purpose": r.get::<_, String>(8)?,
-                "vietqr": r.get::<_, String>(9)?, "qrImage": r.get::<_, String>(10)?, "logo": r.get::<_, String>(11)?,
-                "label": r.get::<_, String>(12)?, "msgId": r.get::<_, String>(13)?, "cliMsgId": r.get::<_, String>(14)?,
-                "createdAt": r.get::<_, i64>(15)?,
-            }))
+        let Ok(mut stmt) = conn.prepare("SELECT id, key_hash, content, created_at FROM wallet ORDER BY created_at DESC, id DESC") else {
+            return Vec::new();
         };
-        let rows = match conv_id {
-            Some(c) => stmt.query_map(params![uid, c], map),
-            None => stmt.query_map(params![uid], map),
-        };
-        rows.map(|r| r.flatten().collect()).unwrap_or_default()
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)));
+        let Ok(rows) = rows else { return Vec::new() };
+        rows.flatten()
+            .filter_map(|(id, key, content, created)| {
+                let text = vault::decrypt(Purpose::Wallet, &key, &content)
+                    .map_err(|e| tracing::warn!("Bỏ qua mục Ví QR không giải mã được: {e}"))
+                    .ok()?;
+                let mut item: Value = serde_json::from_str(&text).ok()?;
+                item["id"] = json!(id);
+                item["createdAt"] = json!(created);
+                Some(item)
+            })
+            .collect()
     }
 
-    pub async fn delete_bank_account(&self, uid: &str, id: i64) -> bool {
+    /// Xoá một mục cùng các bản y hệt lưu từ hội thoại khác (ví chỉ hiện một dòng cho chúng).
+    pub fn wallet_delete(&self, id: i64) -> bool {
+        let all = self.wallet_list();
+        let Some(target) = all.iter().find(|v| v["id"] == id) else { return false };
+        let same = |v: &&Value| ["bin", "account", "amount", "purpose"].iter().all(|k| v[*k] == target[*k]);
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM bank_accounts WHERE uid = ?1 AND id = ?2", params![uid, id]).unwrap_or(0) > 0
+        all.iter().filter(same).filter_map(|v| v["id"].as_i64()).fold(false, |done, id| {
+            conn.execute("DELETE FROM wallet WHERE id = ?1", params![id]).unwrap_or(0) > 0 || done
+        })
+    }
+
+    /// Chuyển các dòng chưa mã hoá của `bank_accounts` (ví theo từng tài khoản Zalo ở bản trước / bản sao lưu vừa gộp)
+    /// vào ví chung. Dòng nào đọc lại được từ ví rồi mới xoá. Trả số mục mới.
+    pub fn wallet_import_legacy(&self) -> usize {
+        let rows: Vec<(i64, Value)> = {
+            let conn = self.conn.lock().unwrap();
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT id, conv_id, thread_type, bank_bin, bank_name, account, holder, amount, purpose, vietqr, qr_image,
+                        logo, label, source_msg_id, source_cli_msg_id, created_at, kind
+                 FROM bank_accounts ORDER BY created_at DESC",
+            ) else {
+                return 0;
+            };
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    json!({
+                        "convId": r.get::<_, String>(1)?, "threadType": r.get::<_, i64>(2)?, "bin": r.get::<_, String>(3)?,
+                        "bankName": r.get::<_, String>(4)?, "account": r.get::<_, String>(5)?, "holder": r.get::<_, String>(6)?,
+                        "amount": r.get::<_, String>(7)?, "purpose": r.get::<_, String>(8)?, "vietqr": r.get::<_, String>(9)?,
+                        "qrImage": r.get::<_, String>(10)?, "logo": r.get::<_, String>(11)?, "label": r.get::<_, String>(12)?,
+                        "msgId": r.get::<_, String>(13)?, "cliMsgId": r.get::<_, String>(14)?,
+                        "createdAt": r.get::<_, i64>(15)?, "kind": r.get::<_, String>(16)?,
+                    }),
+                ))
+            });
+            rows.map(|r| r.flatten().collect()).unwrap_or_default()
+        };
+        if rows.is_empty() {
+            return 0;
+        }
+        let known: std::collections::HashSet<String> = self.wallet_list().iter().map(wallet_key).collect();
+        let mut moved = Vec::new();
+        let mut added = std::collections::HashSet::new();
+        for (old_id, v) in &rows {
+            let Some(key) = wallet_item(v).map(|item| wallet_key(&item)) else { continue };
+            // Đã có trong ví → bản trong ví được giữ nguyên.
+            if !known.contains(&key) && !added.contains(&key) {
+                if self.wallet_save(v).is_none() {
+                    continue;
+                }
+                added.insert(key.clone());
+            }
+            moved.push((*old_id, key));
+        }
+        let stored: std::collections::HashSet<String> = self.wallet_list().iter().map(wallet_key).collect();
+        let conn = self.conn.lock().unwrap();
+        // Ghi đè chỗ trống để số tài khoản dạng đọc được không còn sót trong tệp DB / WAL.
+        let _ = conn.execute_batch("PRAGMA secure_delete = ON;");
+        for (old_id, _) in moved.iter().filter(|(_, key)| stored.contains(key)) {
+            let _ = conn.execute("DELETE FROM bank_accounts WHERE id = ?1", params![old_id]);
+        }
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        let _ = conn.execute_batch("PRAGMA secure_delete = OFF;");
+        tracing::info!("Ví QR: chuyển {} mục vào ví chung đã mã hoá", added.len());
+        added.len()
     }
 
     // ---- tin nhắn hẹn giờ ---------------------------------------------------------------------
@@ -1942,6 +2097,59 @@ impl Store {
             |r| r.get(0),
         )
         .unwrap_or(0)
+    }
+
+    /// Một tin theo id (cùng dạng với `list_messages`) — None nếu máy này chưa lưu tin đó.
+    pub async fn find_message(&self, uid: &str, conv_id: &str, msg_id: &str, cli_msg_id: &str) -> Option<Value> {
+        // "0" = tin đồng bộ từ điện thoại thiếu id máy chủ → không dùng để tra.
+        let clean = |s: &str| if s == "0" { String::new() } else { s.to_string() };
+        let (msg_id, cli_msg_id) = (clean(msg_id), clean(cli_msg_id));
+        let ts: i64 = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT ts FROM messages WHERE uid = ?1 AND conv_id = ?2
+                   AND ((?3 <> '' AND msg_id = ?3) OR (?4 <> '' AND cli_msg_id = ?4)) LIMIT 1",
+                params![uid, conv_id, msg_id, cli_msg_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()?
+        };
+        let same = |m: &Value, k: &str, id: &str| !id.is_empty() && m.get(k).and_then(Value::as_str) == Some(id);
+        self.list_messages_of_types(uid, conv_id, &[], 50, ts + 1)
+            .await
+            .into_iter()
+            .find(|m| same(m, "msgId", &msg_id) || same(m, "cliMsgId", &cli_msg_id))
+    }
+
+    /// Mốc tin mới nhất của một hội thoại (0 = chưa có tin nào).
+    pub async fn newest_ts_of(&self, uid: &str, conv_id: &str) -> i64 {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT COALESCE(MAX(ts), 0) FROM messages WHERE uid = ?1 AND conv_id = ?2", params![uid, conv_id], |r| r.get(0)).unwrap_or(0)
+    }
+
+    /// Trang tin ngay SAU mốc `after_ts` (mới → cũ, khoảng `limit` tin) + còn tin mới hơn nữa không.
+    pub async fn list_messages_after(&self, uid: &str, conv_id: &str, after_ts: i64, limit: i64) -> (Vec<Value>, bool) {
+        // Mốc cuối trang: lấy trọn các tin cùng mốc đó để trang sau (ts > mốc) không sót tin.
+        let (upper, count, more): (i64, i64, bool) = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row(
+                "WITH page AS (SELECT ts FROM messages WHERE uid = ?1 AND conv_id = ?2 AND ts > ?3 ORDER BY ts ASC LIMIT ?4),
+                      top AS (SELECT COALESCE(MAX(ts), 0) AS ts FROM page)
+                 SELECT top.ts,
+                        (SELECT COUNT(*) FROM messages WHERE uid = ?1 AND conv_id = ?2 AND ts > ?3 AND ts <= top.ts),
+                        EXISTS(SELECT 1 FROM messages WHERE uid = ?1 AND conv_id = ?2 AND ts > top.ts)
+                 FROM top",
+                params![uid, conv_id, after_ts, limit],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap_or((0, 0, false))
+        };
+        if upper <= 0 {
+            return (Vec::new(), false);
+        }
+        (self.list_messages_of_types(uid, conv_id, &[], count, upper + 1).await, more)
     }
 
     /// Như `list_messages` nhưng chỉ lấy các loại tin `types` (rỗng = mọi loại).
@@ -2288,6 +2496,16 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
          );
 
          -- Ví QR: tài khoản ngân hàng đã lưu (từ thẻ trong hội thoại `conv_id`, hoặc tự tạo: conv_id '').
+         -- Ví QR chung của máy: content = JSON mã hoá (services::vault), key_hash = HMAC của khoá chống trùng.
+         CREATE TABLE IF NOT EXISTS wallet (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            key_hash   TEXT NOT NULL UNIQUE,
+            content    TEXT NOT NULL,
+            created_at INTEGER NOT NULL DEFAULT 0
+         );
+
+         -- Ví QR của các bản trước (chưa mã hoá, theo tài khoản Zalo) — chỉ còn dùng làm chỗ trung chuyển khi nhập
+         -- bản sao lưu, xem Store::wallet_import_legacy.
          CREATE TABLE IF NOT EXISTS bank_accounts (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             uid         TEXT NOT NULL,
@@ -2631,6 +2849,42 @@ fn collect_rows(
 
 
 /// `raw.userId` nếu có, không thì `fallback`.
+/// Hai link ảnh đại diện có cùng một ảnh không. Link Zalo có chữ ký thay đổi mỗi lần hỏi (`?key=…&time=…`) và máy chủ
+/// khác nhau theo cỡ ảnh → chỉ so đường dẫn `/<số bản>/<mã người>.jpg`: đổi ảnh thì số bản đổi, tên tệp giữ nguyên.
+pub(crate) fn same_picture(a: &str, b: &str) -> bool {
+    let path = |u: &str| {
+        let u = u.split('?').next().unwrap_or("");
+        u.split_once("://").and_then(|(_, rest)| rest.split_once('/')).map(|(_, p)| p.to_string())
+    };
+    a == b || path(a).is_some_and(|p| path(b) == Some(p))
+}
+
+/// Chuẩn hoá một mục Ví QR (chỉ giữ các trường biết). None = thiếu số tài khoản.
+fn wallet_item(v: &Value) -> Option<Value> {
+    let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if s("account").is_empty() {
+        return None;
+    }
+    let conv = s("convId");
+    // Mục tự tạo không thuộc kênh nào; mục lưu từ hội thoại ghi rõ kênh (thiếu = bản cũ, chỉ có Zalo).
+    let kind = match (conv.is_empty(), s("kind")) {
+        (true, _) => String::new(),
+        (false, k) if k.is_empty() => "zalo".into(),
+        (false, k) => k,
+    };
+    let mut item = json!({ "kind": kind, "convId": conv, "threadType": v.get("threadType").and_then(Value::as_i64).unwrap_or(0) });
+    for k in ["bin", "bankName", "account", "holder", "amount", "purpose", "vietqr", "qrImage", "logo", "label", "msgId", "cliMsgId"] {
+        item[k] = json!(s(k));
+    }
+    Some(item)
+}
+
+/// Khoá chống trùng của một mục Ví QR đã chuẩn hoá.
+fn wallet_key(item: &Value) -> String {
+    let parts: Vec<&str> = ["kind", "convId", "bin", "account", "amount", "purpose"].iter().map(|k| item[*k].as_str().unwrap_or("")).collect();
+    format!("wallet\u{1f}{}", parts.join("\u{1f}"))
+}
+
 fn canonical_or(long_id: Option<String>, fallback: &str) -> String {
     match long_id {
         Some(s) if !s.is_empty() => s,
@@ -2737,6 +2991,124 @@ mod tests {
         assert_eq!(store.pinned_conversations("u1"), ids(&["d"]));
         assert!(store.pinned_conversations("u2").is_empty()); // tách theo tài khoản
         drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn wallet_is_shared_encrypted_and_travels_in_backups() {
+        let dir = std::env::temp_dir().join(format!("zca-wallet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = |n: &str| cfg(&dir.join(n).to_string_lossy());
+        // Ví cũ: cùng một mục lưu bằng hai tài khoản Zalo + một mục tự tạo.
+        {
+            let a = Store::connect(&open("a.db")).await.unwrap();
+            let conn = a.conn.lock().unwrap();
+            for (uid, conv, acc, at) in [("u1", "c1", "STK-987654", 5), ("u2", "c1", "STK-987654", 6), ("u1", "", "STK-111222", 7)] {
+                conn.execute(
+                    "INSERT INTO bank_accounts (uid, conv_id, bank_bin, account, holder, created_at) VALUES (?1,?2,'970436',?3,'NGUYEN VAN A',?4)",
+                    params![uid, conv, acc, at],
+                )
+                .unwrap();
+            }
+        }
+        let a = Store::connect(&open("a.db")).await.unwrap();
+        let list = a.wallet_list();
+        assert_eq!(list.len(), 2);
+        assert_eq!((&list[0]["account"], &list[0]["kind"], &list[0]["createdAt"]), (&json!("STK-111222"), &json!(""), &json!(7)));
+        assert_eq!((&list[1]["convId"], &list[1]["kind"]), (&json!("c1"), &json!("zalo")));
+        // Không còn dạng đọc được trong tệp DB / WAL.
+        for f in ["a.db", "a.db-wal"] {
+            let raw = std::fs::read(dir.join(f)).unwrap_or_default();
+            assert!(!raw.windows(10).any(|w| w == b"STK-987654" || w == b"STK-111222"), "{f} còn số tài khoản");
+        }
+        // Lưu lại cùng mục: bổ sung, không nhân đôi, không xoá ô đã có. Khác số tiền / khác kênh → mục khác.
+        let base = json!({ "kind": "zalo", "convId": "c1", "bin": "970436", "account": "STK-987654", "bankName": "VCB" });
+        let id = a.wallet_save(&base).unwrap();
+        let again = a.wallet_list().into_iter().find(|v| v["id"] == id).unwrap();
+        assert_eq!((&again["holder"], &again["bankName"], a.wallet_list().len()), (&json!("NGUYEN VAN A"), &json!("VCB"), 2));
+        a.wallet_save(&json!({ "kind": "telegram", "convId": "c1", "bin": "970436", "account": "STK-987654" })).unwrap();
+        a.wallet_save(&json!({ "bin": "970436", "account": "STK-987654", "amount": "5000" })).unwrap();
+        assert_eq!(a.wallet_list().len(), 4);
+        assert!(a.wallet_save(&json!({ "bin": "1" })).is_none());
+
+        // Sao lưu không mật khẩu và có mật khẩu đều khôi phục đủ ở máy khác; nhập lại lần hai không thêm gì.
+        let (plain, locked) = (dir.join("p.db"), dir.join("l.db"));
+        a.snapshot_to(&plain, None).unwrap();
+        a.snapshot_to(&locked, Some("mk")).unwrap();
+        assert!(!std::fs::read(&locked).unwrap().windows(10).any(|w| w == b"STK-987654"));
+        assert_eq!((Store::backup_wallet_count(&locked), Store::backup_wallet_count(&plain)), (4, 0));
+        let b = Store::connect(&open("b.db")).await.unwrap();
+        assert_eq!(b.merge_from(&plain).unwrap()["bank_accounts"], 4);
+        assert_eq!(b.merge_from(&plain).unwrap()["bank_accounts"], 0);
+        assert!(b.wallet_list().iter().any(|v| v["kind"] == "telegram" && v["convId"] == "c1"));
+        let c = Store::connect(&open("c.db")).await.unwrap();
+        assert_eq!(c.merge_from(&locked).unwrap()["bank_accounts"], 0);
+        let cipher = Store::backup_clipboard_cipher(&locked, "mk").unwrap();
+        assert_eq!((c.restore_wallet_from(&locked, &cipher).unwrap(), c.restore_wallet_from(&locked, &cipher).unwrap()), (4, 0));
+
+        // Xoá: bỏ cả bản y hệt lưu từ hội thoại khác, giữ mục khác số tiền.
+        assert!(a.wallet_delete(id) && !a.wallet_delete(id));
+        assert_eq!(a.wallet_list().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn new_avatar_reaches_both_ids() {
+        let path = std::env::temp_dir().join(format!("zca-ava-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::connect(&cfg(&path.to_string_lossy())).await.unwrap();
+        let raw = serde_json::json!({ "userId": "5000000000000000001" });
+        store.upsert_profile("123", "Duy", "https://s120-1.x/1/duy.jpg?key=a", "", Some(&raw)).await;
+        store.upsert_profile("5000000000000000001", "Duy", "https://s120-1.x/1/duy.jpg?key=a", "", Some(&raw)).await;
+        store.upsert_profile("9", "Khác", "https://s120-1.x/1/k.jpg", "", None).await;
+        // Chỉ đổi chữ ký của link → không tính là đổi ảnh.
+        assert!(store.refresh_profile("5000000000000000001", "Duy", "https://s240-2.x/1/duy.jpg?key=b", "", &raw).await.is_empty());
+        let mut ids = store.refresh_profile("5000000000000000001", "Duy", "https://s120-1.x/2/duy.jpg?key=c", "", &raw).await;
+        ids.sort();
+        assert_eq!(ids, vec!["123", "5000000000000000001"]);
+        assert_eq!(store.resolve_profile("123").await.unwrap().1, "https://s120-1.x/2/duy.jpg?key=c");
+        assert_eq!(store.resolve_profile("9").await.unwrap().1, "https://s120-1.x/1/k.jpg");
+        // Nhóm: báo đổi đúng lúc ảnh / tên khác bản đã lưu.
+        use crate::services::directory::store_group;
+        let info = |n: &str, a: &str| serde_json::json!({ "gridInfoMap": { "g1": { "name": n, "avt": a } } });
+        assert!(store_group(&store, "g1", &info("Tech", "https://g.x/a/1/120/h.jpg")).await);
+        assert!(!store_group(&store, "g1", &info("Tech", "https://g2.x/a/1/120/h.jpg")).await);
+        assert!(store_group(&store, "g1", &info("Tech", "https://g.x/a/2/120/h.jpg")).await);
+        assert!(store_group(&store, "g1", &info("Tech 2", "https://g.x/a/2/120/h.jpg")).await);
+        store.upsert_profile("5000000000000000001", "", "https://s120-1.x/3/duy.jpg", "", None).await;
+        store.sync_short_id_avatars().await;
+        assert_eq!(store.resolve_profile("123").await.unwrap().1, "https://s120-1.x/3/duy.jpg");
+        assert_eq!(store.resolve_profile("9").await.unwrap().1, "https://s120-1.x/1/k.jpg");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn pages_after_a_message_have_no_holes() {
+        let path = std::env::temp_dir().join(format!("zca-after-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::connect(&cfg(&path.to_string_lossy())).await.unwrap();
+        // 30 tin, cứ 3 tin cùng một mốc thời gian.
+        let rows: Vec<MessageRow> = (0..30i64)
+            .map(|i| MessageRow {
+                uid: "u1".into(), conv_id: "c1".into(), msg_id: format!("{}", 100 + i), cli_msg_id: format!("m{i}"), ts: 1000 + i / 3, ..Default::default()
+            })
+            .collect();
+        store.upsert_messages(&rows).await;
+        let ts = store.find_message("u1", "c1", "104", "").await.unwrap()["ts"].as_i64().unwrap();
+        assert_eq!(ts, 1001);
+        assert!(store.find_message("u1", "c1", "0", "").await.is_none());
+        let (mut after, mut got) = (ts, 0);
+        loop {
+            let (page, more) = store.list_messages_after("u1", "c1", after, 4).await;
+            got += page.len();
+            after = page[0]["ts"].as_i64().unwrap();
+            if !more {
+                break;
+            }
+        }
+        assert_eq!((got, after), (24, 1009));
+        assert!(store.list_messages_after("u1", "c1", after, 4).await.0.is_empty());
         let _ = std::fs::remove_file(&path);
     }
 

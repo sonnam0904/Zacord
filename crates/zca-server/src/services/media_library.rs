@@ -745,7 +745,7 @@ pub fn start_import(store: &Store, input: &str, password: Option<String>) -> Res
                     Ok(c) => Some(c),
                     Err(e) => {
                         let _ = std::fs::remove_dir_all(&tmp);
-                        end_job(format!("{e} — chưa khôi phục gì. Thử lại với đúng mật khẩu, hoặc để trống để khôi phục mà bỏ qua lịch sử clipboard."), true);
+                        end_job(format!("{e} — chưa khôi phục gì. Thử lại với đúng mật khẩu, hoặc để trống để khôi phục mà bỏ qua lịch sử clipboard và Ví QR."), true);
                         return;
                     }
                 },
@@ -767,12 +767,22 @@ pub fn start_import(store: &Store, input: &str, password: Option<String>) -> Res
                         (None, Some(k)) if k > 0 => format!("bỏ qua {k} mục clipboard (cần mật khẩu), "),
                         _ => String::new(),
                     };
+                    let wallet = n("bank_accounts")
+                        + clip_cipher.as_ref().map_or(0, |c| match store.restore_wallet_from(&snap, c) {
+                            Ok(k) => k as i64,
+                            Err(e) => {
+                                tracing::error!("Khôi phục Ví QR lỗi: {e}");
+                                0
+                            }
+                        });
+                    let locked = if clip_cipher.is_none() { Store::backup_wallet_count(&snap) } else { 0 };
+                    let clip_note = if locked > 0 { format!("{clip_note}bỏ qua {locked} mục Ví QR (cần mật khẩu), ") } else { clip_note };
                     db_summary = format!(
                         "{} tin nhắn mới, {} liên hệ / hồ sơ, {} nhóm, {} tài khoản Ví QR, {clip_note}",
                         n("messages"),
                         n("contacts") + n("profiles"),
                         n("groups"),
-                        n("bank_accounts")
+                        wallet
                     );
                 }
                 Err(e) => {

@@ -35,6 +35,10 @@ const FILTER_PHOTOS: u32 = 0x9609a51c;
 const FILTER_VIDEO: u32 = 0x9fc00e65;
 const FILTER_DOCUMENT: u32 = 0x9eddf188;
 const FILTER_URL: u32 = 0x7ef0dd87;
+const FILTER_PINNED: u32 = 0x1bb00451;
+/// Danh sách tin ghim đang nhớ được cập nhật theo sự kiện ghim / bỏ ghim / xoá tin của máy chủ; mốc này chỉ để
+/// lần mở hội thoại sau đó hỏi lại máy chủ, phòng khi lỡ mất một sự kiện.
+const PIN_LIST_TTL_MS: i64 = 60 * 1000;
 const INPUT_PEER_SELF: u32 = 0x7da07ec9;
 const INPUT_PEER_CHAT: u32 = 0x179be863;
 const INPUT_PEER_USER: u32 = 0x7b8e7de6;
@@ -56,6 +60,13 @@ struct Cache {
     pinned: Vec<String>,
     /// Kết quả getPinnedDialogs / GET conversations gần nhất — dùng lại khi máy chủ báo FLOOD_WAIT.
     pinned_raw: Value,
+    /// Danh sách tin ghim đã lấy của từng hội thoại (dạng GET /pinned-messages) — hỏi lại máy chủ tốn 2–3 RPC và
+    /// hay dính FLOOD_WAIT, nên giữ tới khi có update ghim. `pin_hold`: mốc (ms) mà trước đó KHÔNG bỏ bản nhớ —
+    /// đặt sau khi chính Locord ghim / bỏ ghim và đã tự cập nhật danh sách (update dội về là của lệnh đó).
+    pin_lists: HashMap<String, Vec<Value>>,
+    /// Lúc (ms) lấy / cập nhật `pin_lists` — quá `PIN_LIST_TTL_MS` thì hỏi lại máy chủ (phòng lỡ update).
+    pin_lists_at: HashMap<String, i64>,
+    pin_hold: HashMap<String, i64>,
     last_conversations: Option<Value>,
     /// Tóm tắt tin đã thấy theo "conv:id" → (nội dung ngắn, người gửi) — dựng khối trích dẫn khi trả lời.
     msg_summary: HashMap<String, (String, i64)>,
@@ -129,6 +140,8 @@ pub struct Lotus {
     login_diag: AtomicBool,
     /// Mốc (ms) lượt messages.search gần nhất — giãn các lượt cho khỏi bị FLOOD_WAIT.
     search_gate: Mutex<i64>,
+    /// Mỗi lúc chỉ một lượt hỏi máy chủ danh sách tin ghim — các yêu cầu dồn tới cùng lúc dùng chung kết quả.
+    pin_fetch_gate: Mutex<()>,
     /// Mỗi lúc chỉ một lượt lấy danh sách hội thoại (lượt đến sau đợi rồi dùng kết quả vừa có).
     conv_flight: Mutex<()>,
     /// Đang chờ Lota (bot nhắc lịch) trả lời: (id bot, kênh nhận nội dung tin trả lời đầu tiên).
@@ -138,6 +151,9 @@ pub struct Lotus {
     /// Cỡ một phần khi tải tệp lớn (help.getConfig → max_size_for_single_upload_other).
     part_size: AtomicU64,
 }
+
+/// Khoá con mã hoá tệp phiên.
+const SESSION_PURPOSE: &str = "lotus-session";
 
 fn session_path() -> std::path::PathBuf {
     // HOME không có (thường gặp trên Windows) → USERPROFILE; kết quả vd C:\Users\<tên>\.config\Locord.
@@ -346,6 +362,65 @@ mod tests {
         assert_eq!((&v["_"], &v["key"], &v["upload_id"]), (&json!("inputMediaUploadDocumentCDN"), &json!("k"), &json!("u")));
         assert_eq!(v["completed_parts"][1], json!({"_": "completedPart", "part_number": 2, "etag": "\"e2\""}));
         assert_eq!((&v["attributes"][0]["file_name"], v["attributes"].as_array().unwrap().len()), (&json!("ả b.jpg"), 3));
+        // Ảnh động MP4 (kho Telegram): tên + video + cờ ảnh động.
+        o.media = Media::Animation { w: 4, h: 3 };
+        let v = read(&o, &[]);
+        assert_eq!((&v["attributes"][1]["_"], &v["attributes"][1]["w"]), (&json!("documentAttributeVideo"), &json!(4)));
+        assert_eq!(v["attributes"][2]["_"], "documentAttributeAnimated");
+    }
+
+    /// Nạp tiếp tin mới hơn phải liền mạch, dù máy chủ có tính `add_offset` hay không và id thưa cỡ nào.
+    #[test]
+    fn newer_pages_have_no_holes() {
+        use serde_json::{Value, json};
+        for honors in [true, false] {
+            for step in [1i64, 7, 900] {
+                let ids: Vec<i64> = (1..=95).map(|i| i * step + if i > 40 { 5000 } else { 0 }).collect();
+                let page = |offset: i64, add: i32, limit: i32| -> Vec<Value> {
+                    let desc: Vec<i64> = ids.iter().rev().copied().collect();
+                    let start = if offset == 0 { 0 } else { desc.iter().position(|id| *id < offset).unwrap_or(desc.len()) };
+                    let start = if honors { (start as i32 + add).max(0) as usize } else { start };
+                    desc.iter().skip(start).take(limit as usize).map(|id| json!({ "id": id })).collect()
+                };
+                let (mut after, mut got) = (ids[9], Vec::new());
+                loop {
+                    let (raw, more) = super::newer_page(after, 20, |o, a| Ok(page(o, a, 20))).unwrap();
+                    let mut asc: Vec<i64> = raw.iter().map(|m| super::i64v(&m["id"])).collect();
+                    asc.reverse();
+                    after = asc.last().copied().unwrap_or(after);
+                    got.extend(asc);
+                    if !more {
+                        break;
+                    }
+                }
+                assert_eq!(got, ids[10..], "add_offset={honors} step={step}");
+            }
+        }
+    }
+
+    #[test]
+    fn pinned_ids_from_full_info() {
+        use serde_json::json;
+        let pin = |id: i64| json!({ "_": "multiplePinnedMessage", "id": id, "date_pin": 1 });
+        assert_eq!(super::pinned_ids(&json!({ "multiple_pinned_message": pin(5), "pinned_msg_id": 8 })), vec![8, 5]);
+        assert_eq!(super::pinned_ids(&json!({ "multiple_pinned_message_list": [pin(3), pin(5)], "pinned_msg_id": 5 })), vec![5, 3]);
+        assert!(super::pinned_ids(&json!({ "id": 1 })).is_empty());
+        assert!(super::is_pin_action("messageActionPinMessageLayer139") && super::is_pin_action("messageActionUnpinnedMessage"));
+        assert!(!super::is_pin_action("messageActionChatCreate"));
+        assert_eq!((super::pin_type(0, true, false), super::pin_type(1, true, false), super::pin_type(2, true, false)), (3, 8, 15));
+        assert_eq!((super::pin_type(0, false, false), super::pin_type(2, false, false), super::pin_type(1, false, true)), (4, 11, 12));
+        let pin = |id: i64, ty: i64| json!({ "_": "multiplePinnedMessage", "id": id, "type": ty });
+        let raw = json!([{ "id": 5, "extend": { "multiple_pinned_message": [pin(5, 8), pin(5, 17)] } }, { "id": 6, "extend": { "multiple_pinned_message": [pin(6, 3)] } }]);
+        assert_eq!((super::pinned_only_me(&raw, 5), super::pinned_only_me(&raw, 6), super::pinned_only_me(&raw, 7)), (Some(true), Some(false), None));
+    }
+
+    #[test]
+    fn gif_names_follow_source() {
+        use serde_json::json;
+        let name = |u: &str| super::gif_item(u, &json!(1), &json!(2))["name"].clone();
+        assert_eq!(name("http://127.0.0.1:3004/media/doc/7/a.MP4"), "animation.mp4");
+        assert_eq!(name("https://cdn.example/g/200.gif?x=.mp4"), "animation.gif");
+        assert_eq!(name("https://cdn.example/abc"), "animation.gif");
     }
 
     #[test]
@@ -353,6 +428,37 @@ mod tests {
         assert_eq!(super::count_login_data(816_008), "\u{7388}".as_bytes()); // 0xC7388 → U+7388
         assert_eq!(super::count_login_data(0x41), b"A");
         assert_eq!(super::count_login_data(0x1_d800), b"?");
+    }
+
+    #[test]
+    fn pin_events_update_the_remembered_list() {
+        use serde_json::json;
+        let l = super::Lotus::for_test();
+        let ids = |conv: &str| -> Option<Vec<(i64, bool)>> {
+            l.cache.lock().unwrap().pin_lists.get(conv).map(|v| v.iter().map(|j| (super::i64v(&j["msgId"]), j["pinOnlyMe"] == true)).collect())
+        };
+        let seed = |conv: &str| {
+            let list = vec![json!({ "msgId": "9", "pinOnlyMe": true }), json!({ "msgId": "5", "pinOnlyMe": false })];
+            l.cache.lock().unwrap().pin_lists.insert(conv.to_string(), list);
+        };
+        seed("7");
+        // Gỡ ghim chung của tin đang ghim riêng → tin ở lại; gỡ đúng loại → tin rời danh sách.
+        l.apply_pin_event("7", 9, false, 4);
+        assert_eq!(ids("7"), Some(vec![(9, true), (5, false)]));
+        l.apply_pin_event("7", 9, false, 2);
+        l.on_single_update(&json!({ "_": "updatePinnedMessages", "pinned": false, "peer": { "_": "peerUser", "user_id": 7 },
+            "multiple_pinned_message_list": [{ "_": "multiplePinnedMessage", "id": 5, "type": 3 }] }));
+        assert_eq!(ids("7"), Some(vec![]));
+        // Tin mới được ghim ở thiết bị khác chưa có trong danh sách → bỏ bản nhớ để hỏi lại máy chủ.
+        l.apply_pin_event("7", 12, true, 3);
+        assert_eq!(ids("7"), None);
+        // Tin bị xoá: id của chat riêng / nhóm thường không đụng tới siêu nhóm.
+        seed("7");
+        seed("-1005");
+        l.on_single_update(&json!({ "_": "updateDeleteMessages", "messages": [5] }));
+        assert_eq!((ids("7"), ids("-1005")), (Some(vec![(9, true)]), Some(vec![(9, true), (5, false)])));
+        l.on_single_update(&json!({ "_": "updateDeleteChannelMessages", "channel_id": 5, "messages": [9] }));
+        assert_eq!(ids("-1005"), Some(vec![(5, false)]));
     }
 
     #[test]
@@ -431,6 +537,7 @@ impl Lotus {
             login_signal: Arc::new((Mutex::new(0), Condvar::new())),
             login_diag: AtomicBool::new(false),
             search_gate: Mutex::new(0),
+            pin_fetch_gate: Mutex::new(()),
             conv_flight: Mutex::new(()),
             lota_wait: Mutex::new(None),
             lota_flight: Mutex::new(()),
@@ -477,8 +584,21 @@ impl Lotus {
     // ---- phiên ----
 
     fn load_session(&self) -> Option<()> {
-        let txt = std::fs::read_to_string(session_path()).ok()?;
+        // Tệp phiên được mã hoá bằng khoá trong kho khoá của hệ điều hành; tệp chưa mã hoá của bản cũ → mã hoá lại ngay.
+        let (txt, plain) = match zacord_keystore::read_sealed_file(&session_path(), SESSION_PURPOSE) {
+            Ok(found) => found?,
+            Err(e) => {
+                eprintln!("lotus: không đọc được phiên đã lưu ({e}) — cần quét QR lại");
+                return None;
+            }
+        };
         let v: Value = serde_json::from_str(&txt).ok()?;
+        if plain {
+            match zacord_keystore::write_sealed_file(&session_path(), SESSION_PURPOSE, &txt) {
+                Ok(()) => eprintln!("lotus: đã mã hoá tệp phiên"),
+                Err(e) => eprintln!("lotus: chưa mã hoá được tệp phiên: {e}"),
+            }
+        }
         let key = unhex(v["authKey"].as_str()?)?;
         let dc = v["dc"].as_i64().unwrap_or(MAIN_DC as i64) as i32;
         *self.dc.lock().unwrap() = dc;
@@ -491,16 +611,8 @@ impl Lotus {
         let path = session_path();
         let _ = std::fs::create_dir_all(path.parent().unwrap());
         let body = json!({ "dc": client.dc, "authKey": hex(&client.perm_key) }).to_string();
-        let tmp = path.with_extension("tmp");
-        let ok = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode_600()
-            .open(&tmp)
-            .and_then(|mut f| f.write_all(body.as_bytes()));
-        if ok.is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        if let Err(e) = zacord_keystore::write_sealed_file(&path, SESSION_PURPOSE, &body) {
+            eprintln!("lotus: không lưu được phiên: {e}");
         }
     }
 
@@ -900,6 +1012,45 @@ impl Lotus {
         Ok(json!({ "ok": true, "errors": errors }))
     }
 
+    /// Rời nhóm / convo (messages.deleteChatUser với chính mình; siêu nhóm: channels.leaveChannel).
+    /// Lotus KHÔNG có kiểu rời im lặng: RPC không có cờ nào, máy chủ tự đăng "… đã rời nhóm".
+    fn leave_group(&self, conv: &str) -> Result<Value, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        // App Lotus bắt trưởng nhóm chuyển quyền trước khi rời; tránh để nhóm / siêu nhóm mất chủ.
+        if let Peer::Chat { id } | Peer::Channel { id, .. } = &peer {
+            let owner = self.cache.lock().unwrap().chats.get(id).is_some_and(|c| c["creator"] == true);
+            if owner && !self.is_convo(conv) {
+                let message = "bạn đang là trưởng nhóm — hãy chuyển quyền cho người khác trong app Lotus trước khi rời".into();
+                return Err(RpcError { code: 400, message });
+            }
+        }
+        let w = match &peer {
+            Peer::Chat { id } => {
+                let mut w = Writer::new(0xe0611f16);
+                w.i32(*id as i32).u32(INPUT_USER_SELF);
+                w
+            }
+            Peer::Channel { id, hash, ty, board } => {
+                // channels.leaveChannel channel:InputChannel — không có trường nào sau inputChannel.
+                let mut w = Writer::new(0xf836aa95);
+                w.u32(INPUT_CHANNEL).i32(*id as i32).i64(*hash).i32(*ty).string(board);
+                w
+            }
+            Peer::User { .. } => return Err(RpcError { code: 400, message: "không phải là nhóm".into() }),
+        };
+        let res = self.call(&w.0)?;
+        {
+            // Danh sách hội thoại đã đổi → lượt sau lấy lại từ đầu, bỏ số chưa đọc của nhóm này.
+            let mut c = self.cache.lock().unwrap();
+            c.conv_at = 0;
+            c.full_at = 0;
+            c.unread.remove(conv);
+            c.unread_dirty.remove(conv);
+        }
+        self.on_update(&res);
+        Ok(json!({ "ok": true }))
+    }
+
     /// Đổi tên nhóm / convo (messages.editChatTitle).
     fn edit_chat_title(&self, conv: &str, title: &str) -> Result<Value, RpcError> {
         let chat = Self::chat_id_of(conv)?;
@@ -927,6 +1078,84 @@ impl Lotus {
         }
         c.conv_at = 0;
         Ok(json!({ "ok": true }))
+    }
+
+    /// Ghim / bỏ ghim một TIN trong hội thoại — messages.multiplePinnedMessageLayer139, đúng như app Lotus gọi
+    /// (`ApiWrap::updatePinnedMessage`): flags 0 = pin, 1 = id, 2 = pin_type; `pin_type` BẮT BUỘC, xem `pin_type`.
+    /// Ghim: cho mọi người hoặc riêng cho tôi (`only_me`). Bỏ ghim: theo loại ghim đang có trên tin (tin tôi tự ghim
+    /// riêng thì gỡ ghim riêng đó).
+    fn pin_message(&self, conv: &str, msg_id: i64, pin: bool, only_me: bool) -> Result<Value, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        if msg_id <= 0 {
+            return Err(RpcError { code: 400, message: "Thiếu msgId của tin cần ghim.".into() });
+        }
+        let kind = match &peer {
+            Peer::User { .. } => 0,
+            Peer::Chat { .. } => 1,
+            Peer::Channel { .. } => 2,
+        };
+        let send = |ty: i32| {
+            let mut w = Writer::new(0x0b8d2b46);
+            w.i32(if pin { 0b111 } else { 0b110 });
+            self.write_input_peer(&mut w, &peer);
+            w.i32(msg_id as i32).i32(ty);
+            self.call_retry(&w.0)
+        };
+        let res = if pin {
+            send(pin_type(kind, true, only_me))?
+        } else {
+            // Loại ghim đang có trên tin; không đọc được → coi là ghim chung, máy chủ từ chối thì thử gỡ ghim riêng.
+            // Danh sách tin ghim đang nhớ đã ghi loại ghim của tin → khỏi hỏi máy chủ.
+            let cached = {
+                let c = self.cache.lock().unwrap();
+                c.pin_lists.get(conv).and_then(|l| l.iter().find(|j| i64v(&j["msgId"]) == msg_id)).map(|j| j["pinOnlyMe"] == true)
+            };
+            let only_me = match cached {
+                Some(only_me) => Ok(Some(only_me)),
+                None => self.messages_by_id(conv, &[msg_id]).map(|raw| pinned_only_me(&json!(raw), msg_id)),
+            };
+            match only_me {
+                Ok(Some(only_me)) => send(pin_type(kind, false, only_me))?,
+                _ => match send(pin_type(kind, false, false)) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        eprintln!("lotus: bỏ ghim chung lỗi: {e} → thử bỏ ghim riêng");
+                        send(pin_type(kind, false, true))?
+                    }
+                },
+            }
+        };
+        dump_raw("pin", &res);
+        // Tự cập nhật danh sách tin ghim đang nhớ để GUI thấy ngay, khỏi hỏi lại máy chủ (chậm, hay FLOOD_WAIT).
+        let known = self.cache.lock().unwrap().pin_lists.get(conv).cloned();
+        let updated = known.and_then(|mut list| {
+            list.retain(|j| i64v(&j["msgId"]) != msg_id);
+            if pin {
+                let raw = self.messages_by_id(conv, &[msg_id]).ok()?;
+                let mut j = raw.iter().find(|m| i64v(&m["id"]) == msg_id).and_then(|m| self.message_json(m))?;
+                j["pinOnlyMe"] = json!(only_me);
+                list.push(j);
+                list.sort_by_key(|j| std::cmp::Reverse(i64v(&j["msgId"])));
+            }
+            Some(list)
+        });
+        {
+            let mut c = self.cache.lock().unwrap();
+            match updated {
+                Some(list) => {
+                    c.pin_lists.insert(conv.to_string(), list);
+                    c.pin_lists_at.insert(conv.to_string(), now_ms());
+                    c.pin_hold.insert(conv.to_string(), now_ms() + 10_000);
+                }
+                None => {
+                    c.pin_lists.remove(conv);
+                    c.pin_hold.remove(conv);
+                }
+            }
+        }
+        self.on_update(&res);
+        self.broadcast("pinned_messages", &json!({ "convId": conv }));
+        Ok(json!({ "ok": true, "pinned": pin }))
     }
 
     // ---- Kho bảo mật (messages.*SecureFolderPassword / *AchivedSecureDialog) ----
@@ -1152,10 +1381,15 @@ impl Lotus {
     }
 
     fn reminder_action(&self, method: &str, b: &Value) -> (&'static str, Value) {
+        // Mỗi lúc một yêu cầu: Lota trả lời lâu, hai yêu cầu chồng nhau sẽ ghi đè danh sách của nhau.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let title = s(b, "title").trim().to_string();
         let start = b["startTime"].as_i64().unwrap_or(0);
         let repeat = b["repeat"].as_i64().unwrap_or(0);
         let mut list = load_reminders();
+        // Lịch hẹn đã nhắc xong (không lặp, qua giờ): Lota không còn gì để sửa / huỷ.
+        let done = |r: &Value| r["repeat"].as_i64().unwrap_or(0) == 0 && r["startTime"].as_i64().unwrap_or(0) < now_ms();
         let err = |status: &'static str, msg: String| (status, json!({ "error": msg }));
         match method {
             "POST" => {
@@ -1171,7 +1405,13 @@ impl Lotus {
                     return err("400 Bad Request", format!("Lota: {reply}"));
                 }
                 let lota = self.lota_id();
-                let id = now_ms().to_string();
+                // `mirrorId` ("tg-…"): lịch hẹn của Telegram nhờ Lota nhắc giúp. Vẫn lưu để sửa / huỷ được về sau,
+                // nhưng không trả trong danh sách nhắc hẹn (xem `is_mirror`) kẻo Lịch hiện hai lần.
+                let id = match s(b, "mirrorId") {
+                    "" => now_ms().to_string(),
+                    m => m.to_string(),
+                };
+                list.retain(|r| r["reminderId"] != id.as_str());
                 list.push(json!({
                     "reminderId": id, "threadId": lota.to_string(), "type": "user", "title": title,
                     "emoji": b["emoji"].as_str().unwrap_or("⏰"), "creatorId": self.my_id().to_string(),
@@ -1187,16 +1427,18 @@ impl Lotus {
                 };
                 let old = list[ix].clone();
                 let old_title = old["title"].as_str().unwrap_or("");
-                let text = format!(
+                let text = if is_mirror(&old) && done(&old) {
+                    format!("tạo lịch hẹn mới, nội dung là \"{title}\", {}", reminder_when(start, repeat))
+                } else { format!(
                     "sửa lịch hẹn \"{old_title}\" ({}) thành: nội dung là \"{title}\", {}",
                     reminder_when(old["startTime"].as_i64().unwrap_or(0), old["repeat"].as_i64().unwrap_or(0)),
                     reminder_when(start, repeat)
-                );
+                ) };
                 let reply = match self.ask_lota(&text) {
                     Ok(r) => r,
                     Err(e) => return err("504 Gateway Timeout", e.message),
                 };
-                if !lota_confirmed(&reply, &["đã lưu", "đã cập nhật", "đã sửa", "đã đổi", "đã thay đổi"]) {
+                if !lota_confirmed(&reply, &["đã lưu", "đã tạo", "đã đặt", "đã cập nhật", "đã sửa", "đã đổi", "đã thay đổi"]) {
                     return err("400 Bad Request", format!("Lota: {reply}"));
                 }
                 list[ix]["title"] = json!(title);
@@ -1211,6 +1453,11 @@ impl Lotus {
                     return err("404 Not Found", "Không tìm thấy nhắc hẹn.".into());
                 };
                 let r = list[ix].clone();
+                if is_mirror(&r) && done(&r) {
+                    list.remove(ix);
+                    save_reminders(&list);
+                    return ("200 OK", json!({ "ok": true }));
+                }
                 let text = format!(
                     "huỷ lịch hẹn \"{}\" ({})",
                     r["title"].as_str().unwrap_or(""),
@@ -1328,7 +1575,18 @@ impl Lotus {
                 }
             }
             "messageActionContactSignUp" => format!("{actor} vừa tham gia Lotus Chat"),
-            "messageActionPinMessage" => format!("{actor} đã ghim một tin nhắn"),
+            kind if is_pin_action(kind) => {
+                let actor = match i64v(&a["pinner_id"]) {
+                    0 => actor,
+                    id => who(id),
+                };
+                match kind {
+                    "messageActionUnpinnedMessage" | "messageActionUnpinnedMessageLayer139" => format!("{actor} đã bỏ ghim một tin nhắn"),
+                    "messageActionUnpinAllMessageLayer139" => format!("{actor} đã bỏ ghim mọi tin nhắn"),
+                    "messageActionUpdateSettingPinMessageLayer139" => format!("{actor} đã đổi cài đặt tin ghim"),
+                    _ => format!("{actor} đã ghim một tin nhắn"),
+                }
+            }
             "messageActionHistoryClear" => "Lịch sử trò chuyện đã được xoá".into(),
             "messageActionChatMigrateTo" | "messageActionChannelMigrateFrom" => "Nhóm đã được nâng cấp".into(),
             "messageActionScreenshotTaken" => format!("{actor} đã chụp màn hình"),
@@ -1413,6 +1671,42 @@ impl Lotus {
                 }
                 self.broadcast("pin_changed", &json!({}));
             }
+            // Ghim / bỏ ghim TIN trong hội thoại → GUI hỏi lại danh sách tin ghim.
+            "updatePinnedMessages"
+            | "updatePinnedChannelMessagesLayer129"
+            | "updateChannelPinnedMessage"
+            | "updateUserPinnedMessage"
+            | "updateChatPinnedMessage" => {
+                let id = |k: &str| Some(i64v(&u[k])).filter(|id| *id > 0);
+                let conv = conv_of_peer(&u["peer"])
+                    .or_else(|| id("channel_id").map(|c| format!("-100{c}")))
+                    .or_else(|| id("chat_id").map(|c| format!("-{c}")))
+                    .or_else(|| id("user_id").map(|c| c.to_string()));
+                pin_log("update", u);
+                if let Some(conv) = conv {
+                    // Update đời mới mang danh sách ghim vừa đổi → áp thẳng; đời cũ chỉ có một id → hỏi lại máy chủ.
+                    let changes = match &u["multiple_pinned_message_list"] {
+                        Value::Array(a) => a.clone(),
+                        one if one.is_object() => vec![one.clone()],
+                        _ => Vec::new(),
+                    };
+                    if changes.is_empty() {
+                        self.forget_pins(&conv);
+                    }
+                    for p in &changes {
+                        self.apply_pin_event(&conv, i64v(&p["id"]), u["pinned"] == true, i64v(&p["type"]).max(i64v(&p["pin_type"])));
+                    }
+                    self.broadcast("pinned_messages", &json!({ "convId": conv }));
+                }
+            }
+            // Tin bị xoá → không còn là tin ghim.
+            "updateDeleteMessages" | "updateDeleteChannelMessages" => {
+                let ids: Vec<i64> = u["messages"].as_array().into_iter().flatten().map(i64v).collect();
+                let conv = Some(i64v(&u["channel_id"])).filter(|id| *id > 0).map(|id| format!("-100{id}"));
+                for conv in self.drop_deleted_pins(conv.as_deref(), &ids) {
+                    self.broadcast("pinned_messages", &json!({ "convId": conv }));
+                }
+            }
             "updateSecureFolderPassword"
             | "updateChangeSecureFolderPassword"
             | "updateDeleteSecureFolderPassword"
@@ -1487,6 +1781,17 @@ impl Lotus {
                 c.conv_at = 0; // danh sách hội thoại đổi (tin mới / hội thoại mới) → lượt sau lấy lại
             }
             self.broadcast("message", &j);
+            if let Some(kind) = m["action"]["_"].as_str().filter(|k| is_pin_action(k)) {
+                // Tin hệ thống "X đã ghim / bỏ ghim": tin được ghim nằm ở reply_to_msg_id.
+                pin_log("tin hệ thống", m);
+                let conv = j["convId"].as_str().unwrap_or_default();
+                let ty = i64v(&m["action"]["pin_type"]);
+                match kind {
+                    "messageActionUnpinAllMessageLayer139" | "messageActionUpdateSettingPinMessageLayer139" => self.forget_pins(conv),
+                    k => self.apply_pin_event(conv, i64v(&m["reply_to_msg_id"]), !k.starts_with("messageActionUnpin"), ty),
+                }
+                self.broadcast("pinned_messages", &json!({ "convId": j["convId"] }));
+            }
             self.count_new_message(m, &j);
         }
     }
@@ -2050,27 +2355,57 @@ impl Lotus {
 
     /// Một trang getHistory theo `offset_id` (tin có id < offset_id; 0 = mới nhất) / `offset_date` (giây).
     fn history_page(&self, conv: &str, limit: i32, offset_id: i64, offset_date: i64) -> Result<Value, RpcError> {
+        let raw = self.history_raw(conv, limit.clamp(1, 100), offset_id, offset_date, 0)?;
+        let min_id = raw.iter().map(|m| i64v(&m["id"])).filter(|&id| id > 0).min().unwrap_or(0);
+        let msgs = self.convert_page(conv, &raw);
+        Ok(json!({ "total": msgs.len(), "messages": msgs, "minId": min_id }))
+    }
+
+    /// Một lượt messages.getHistory (tin mới → cũ) + ghi (mốc thời gian → id) để phân trang. `add_offset` âm = lùi về
+    /// phía tin mới hơn `offset_id` chừng ấy tin.
+    fn history_raw(&self, conv: &str, limit: i32, offset_id: i64, offset_date: i64, add_offset: i32) -> Result<Vec<Value>, RpcError> {
         let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
         let mut w = Writer::new(0xdcbb8260);
         self.write_input_peer(&mut w, &peer);
-        w.i32(offset_id as i32).i32(offset_date as i32).i32(0).i32(limit.clamp(1, 100)).i32(0).i32(0).i32(0);
+        w.i32(offset_id as i32).i32(offset_date as i32).i32(add_offset).i32(limit).i32(0).i32(0).i32(0);
         let res = self.call_retry(&w.0)?;
         self.ingest(&res);
         dump_raw("history", &res["messages"]);
         let raw: Vec<Value> = res["messages"].as_array().cloned().unwrap_or_default();
-        let min_id = raw.iter().map(|m| i64v(&m["id"])).filter(|&id| id > 0).min().unwrap_or(0);
-        {
-            let mut c = self.cache.lock().unwrap();
-            for m in &raw {
-                let (ts, id) = (i64v(&m["date"]) * 1000, i64v(&m["id"]));
-                if ts > 0 && id > 0 {
-                    let e = c.id_at_ts.entry((conv.to_string(), ts)).or_insert(id);
-                    *e = (*e).min(id);
-                }
+        let mut c = self.cache.lock().unwrap();
+        for m in &raw {
+            let (ts, id) = (i64v(&m["date"]) * 1000, i64v(&m["id"]));
+            if ts > 0 && id > 0 {
+                let e = c.id_at_ts.entry((conv.to_string(), ts)).or_insert(id);
+                *e = (*e).min(id);
             }
         }
-        let msgs = self.convert_page(conv, &raw);
-        Ok(json!({ "total": msgs.len(), "messages": msgs, "minId": min_id }))
+        Ok(raw)
+    }
+
+    /// Đoạn lịch sử quanh tin `id` (nửa mới hơn, nửa cũ hơn) — nhảy thẳng tới tin cũ.
+    fn history_around(&self, conv: &str, id: i64, limit: i32) -> Result<Value, RpcError> {
+        let half = (limit / 2).clamp(5, 50);
+        let raw = self.history_raw(conv, half * 2, id, 0, -half)?;
+        // `offset_id` không gồm chính tin đó, nên thấy nó trong trang = máy chủ có tính `add_offset`.
+        if has_id(&raw, id) {
+            let newer = raw.iter().filter(|m| i64v(&m["id"]) > id).count() as i32;
+            return Ok(json!({ "messages": self.convert_page(conv, &raw), "hasNewer": newer >= half - 1 }));
+        }
+        let older = self.history_raw(conv, half, id + 1, 0, 0)?;
+        if !has_id(&older, id) {
+            return Ok(json!({ "messages": [], "hasNewer": false })); // tin đã bị xoá
+        }
+        let (mut all, has_newer) = newer_page(id, half, |offset, add| self.history_raw(conv, half, offset, 0, add))?;
+        all.extend(older);
+        Ok(json!({ "messages": self.convert_page(conv, &all), "hasNewer": has_newer }))
+    }
+
+    /// Trang tin ngay SAU tin `id` (mới hơn), mới → cũ.
+    fn history_after(&self, conv: &str, id: i64, limit: i32) -> Result<Value, RpcError> {
+        let limit = limit.clamp(1, 100);
+        let (raw, has_newer) = newer_page(id, limit, |offset, add| self.history_raw(conv, limit, offset, 0, add))?;
+        Ok(json!({ "messages": self.convert_page(conv, &raw), "hasNewer": has_newer }))
     }
 
     /// Chuyển một trang tin (máy chủ trả mới → cũ): ghi tóm tắt CẢ trang trước (tin được trả lời thường
@@ -2152,6 +2487,185 @@ impl Lotus {
         c.search_cache.retain(|_, (at, _)| now - *at < 60_000);
         c.search_cache.insert(key, (now, v.clone()));
         Ok(v)
+    }
+
+    /// Các tin đang ghim trong hội thoại (tin mới trước), cùng dạng với GET /messages. App Lotus lấy danh sách này bằng
+    /// messages.search với bộ lọc ghim; thông tin đầy đủ của người / nhóm chỉ mang MỘT tin ghim gần nhất → dùng để
+    /// bù khi kết quả tìm thiếu.
+    fn pinned_messages(&self, conv: &str) -> Result<Value, RpcError> {
+        let known = || {
+            let c = self.cache.lock().unwrap();
+            let fresh = c.pin_lists_at.get(conv).is_some_and(|at| now_ms() - at < PIN_LIST_TTL_MS);
+            c.pin_lists.get(conv).filter(|_| fresh).map(|msgs| json!({ "messages": msgs }))
+        };
+        if let Some(v) = known() {
+            return Ok(v);
+        }
+        let _one = self.pin_fetch_gate.lock().unwrap();
+        if let Some(v) = known() {
+            return Ok(v); // lượt đang chờ trước mình vừa lấy xong
+        }
+        let msgs = self.fetch_pinned_messages(conv)?;
+        let mut c = self.cache.lock().unwrap();
+        c.pin_lists.insert(conv.to_string(), msgs.clone());
+        c.pin_lists_at.insert(conv.to_string(), now_ms());
+        drop(c);
+        Ok(json!({ "messages": msgs }))
+    }
+
+    /// Có update ghim của hội thoại → bỏ bản nhớ danh sách tin ghim (trừ khi Locord vừa tự cập nhật nó).
+    fn forget_pins(&self, conv: &str) {
+        let mut c = self.cache.lock().unwrap();
+        if c.pin_hold.get(conv).is_some_and(|until| *until > now_ms()) {
+            return;
+        }
+        c.pin_hold.remove(conv);
+        c.pin_lists.remove(conv);
+    }
+
+    /// Áp một sự kiện ghim / bỏ ghim tin `id` (loại ghim `ty`, 0 = không rõ) vào danh sách đang nhớ để GUI thấy
+    /// ngay, không phải hỏi lại máy chủ. Tin mới được ghim mà chưa có trong danh sách → bỏ bản nhớ (lượt GUI hỏi
+    /// kế tiếp sẽ lấy từ máy chủ; ở đây là luồng nhận update, không gọi RPC được).
+    fn apply_pin_event(&self, conv: &str, id: i64, pinned: bool, ty: i64) {
+        if id <= 0 {
+            return self.forget_pins(conv);
+        }
+        // Loại ghim riêng (1 / 17) hoặc lệnh gỡ ghim riêng (2 / 12) — sự kiện có thể mang một trong hai.
+        let only_me = matches!(ty, 1 | 17 | 2 | 12);
+        let missing = {
+            let mut c = self.cache.lock().unwrap();
+            let Some(list) = c.pin_lists.get_mut(conv) else { return };
+            let at = list.iter().position(|j| i64v(&j["msgId"]) == id);
+            match (at, pinned) {
+                (Some(ix), true) => {
+                    // Thêm một ghim chung lên tin đang ghim riêng → tin thành ghim chung.
+                    if ty != 0 && !only_me {
+                        list[ix]["pinOnlyMe"] = json!(false);
+                    }
+                    false
+                }
+                (Some(ix), false) => {
+                    // Gỡ ghim riêng của một tin còn đang ghim chung (hoặc ngược lại) thì tin vẫn ở lại.
+                    if ty == 0 || (list[ix]["pinOnlyMe"] == true) == only_me {
+                        list.remove(ix);
+                    }
+                    false
+                }
+                (None, pinned) => pinned,
+            }
+        };
+        if missing {
+            self.forget_pins(conv);
+        }
+    }
+
+    /// Tin bị xoá → rút khỏi các danh sách tin ghim đang nhớ. `conv` = None: id của chat riêng / nhóm thường (dùng
+    /// chung một dãy id) → mọi hội thoại không phải siêu nhóm. Trả các hội thoại có thay đổi.
+    fn drop_deleted_pins(&self, conv: Option<&str>, ids: &[i64]) -> Vec<String> {
+        let mut c = self.cache.lock().unwrap();
+        let mut changed = Vec::new();
+        for (k, list) in c.pin_lists.iter_mut() {
+            if conv.map_or(k.starts_with("-100"), |conv| conv != k) {
+                continue;
+            }
+            let before = list.len();
+            list.retain(|j| !ids.contains(&i64v(&j["msgId"])));
+            if list.len() != before {
+                changed.push(k.clone());
+            }
+        }
+        changed
+    }
+
+    fn fetch_pinned_messages(&self, conv: &str) -> Result<Vec<Value>, RpcError> {
+        let search = || self.search_raw(conv, FILTER_PINNED, 100, i32::MAX as i64).map(|r| r["messages"].as_array().cloned().unwrap_or_default());
+        let mut found = search();
+        let latest = self.latest_pins(conv);
+        // Kết quả tìm đôi khi rỗng nhất thời (vừa bị FLOOD_WAIT) dù rõ ràng có tin ghim → thử lại một lần.
+        if found.as_ref().map_or(true, Vec::is_empty) && latest.as_ref().is_ok_and(|ids| !ids.is_empty()) {
+            found = search();
+        }
+        let (mut raw, ids) = match (found, latest) {
+            (Ok(raw), Ok(ids)) => (raw, ids),
+            (Ok(raw), Err(e)) => {
+                eprintln!("lotus: đọc tin ghim gần nhất lỗi: {e}");
+                (raw, Vec::new())
+            }
+            (Err(e), Ok(ids)) if !ids.is_empty() => {
+                eprintln!("lotus: tìm tin ghim lỗi, chỉ có tin gần nhất: {e}");
+                (Vec::new(), ids)
+            }
+            (Err(e), _) => return Err(e),
+        };
+        let missing: Vec<i64> = ids.into_iter().filter(|id| !has_id(&raw, *id)).collect();
+        if !missing.is_empty() {
+            match self.messages_by_id(conv, &missing) {
+                Ok(more) => raw.extend(more),
+                Err(e) if raw.is_empty() => return Err(e),
+                Err(e) => eprintln!("lotus: đọc tin ghim lỗi: {e}"),
+            }
+        }
+        raw.sort_by_key(|m| std::cmp::Reverse(i64v(&m["id"])));
+        // `pinOnlyMe`: tin tôi ghim riêng cho mình (GUI gắn nhãn "riêng tôi").
+        let msgs: Vec<Value> = raw
+            .iter()
+            .filter_map(|m| {
+                let mut j = self.message_json(m)?;
+                j["pinOnlyMe"] = json!(pinned_only_me(m, i64v(&m["id"])).unwrap_or(false));
+                Some(j)
+            })
+            .filter(|j| j["convId"] == conv)
+            .collect();
+        Ok(msgs)
+    }
+
+    /// Đọc một số tin theo id.
+    fn messages_by_id(&self, conv: &str, ids: &[i64]) -> Result<Vec<Value>, RpcError> {
+        let mut w = match self.peer(conv) {
+            Some(Peer::Channel { id, hash, ty, board }) => {
+                let mut w = Writer::new(0xad8c9a23); // channels.getMessages
+                w.u32(INPUT_CHANNEL).i32(id as i32).i64(hash).i32(ty).string(&board);
+                w
+            }
+            _ => Writer::new(0x63c66506), // messages.getMessages
+        };
+        w.u32(super::tl::VECTOR).i32(ids.len() as i32);
+        for id in ids {
+            w.u32(0xa676a322).i32(*id as i32); // inputMessageID
+        }
+        let res = self.call_retry(&w.0)?;
+        self.ingest(&res);
+        Ok(res["messages"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// Id (các) tin ghim gần nhất ghi trong userFull / chatFull / channelFull.
+    fn latest_pins(&self, conv: &str) -> Result<Vec<i64>, RpcError> {
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let w = match &peer {
+            Peer::User { id, hash } => {
+                let mut w = Writer::new(0xca30a5b1); // users.getFullUser
+                if *id == self.my_id() {
+                    w.u32(INPUT_USER_SELF);
+                } else {
+                    w.u32(0xd8292816).i32(*id as i32).i64(*hash); // inputUser
+                }
+                w
+            }
+            Peer::Chat { id } => {
+                let mut w = Writer::new(0x3b831c66); // messages.getFullChat
+                w.i32(*id as i32);
+                w
+            }
+            Peer::Channel { id, hash, ty, board } => {
+                let mut w = Writer::new(0x08736a09); // channels.getFullChannel
+                w.u32(INPUT_CHANNEL).i32(*id as i32).i64(*hash).i32(*ty).string(board);
+                w
+            }
+        };
+        let res = self.call_retry(&w.0)?;
+        self.ingest(&res);
+        dump_raw("full", &res);
+        Ok(pinned_ids(if res["full_chat"].is_object() { &res["full_chat"] } else { &res }))
     }
 
     /// Tìm tin theo nội dung (ô tìm kiếm trên thanh tiêu đề): trong một hội thoại → messages.search (bộ lọc
@@ -2338,7 +2852,19 @@ impl Lotus {
         for item in items {
             let Some((src, name)) = upload::source(item) else { continue };
             match upload::prepare(&src, &name) {
-                Ok(o) => ready.push(o),
+                Ok(mut o) => {
+                    if item["animation"] == true {
+                        match o.mime {
+                            "video/mp4" => o.media = Media::Animation { w: i64v(&item["width"]) as i32, h: i64v(&item["height"]) as i32 },
+                            _ if !matches!(o.media, Media::Gif { .. }) => {
+                                failed.push("nguồn không trả về ảnh động".into());
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    ready.push(o)
+                }
                 Err(e) => failed.push(format!("{name}: {e}")),
             }
         }
@@ -2383,6 +2909,15 @@ impl Lotus {
             }
             None => Err(bad(failed.join("; "))),
         }
+    }
+
+    /// Gửi ảnh động chọn từ kho của Zalo / Telegram: tải về rồi gửi như tệp GIF (hoặc MP4 không tiếng).
+    fn send_gif(&self, conv: &str, b: &Value) -> Result<Value, RpcError> {
+        let href = s(b, "href");
+        if !href.starts_with("http://") && !href.starts_with("https://") {
+            return Err(RpcError { code: 400, message: "thiếu link ảnh động".into() });
+        }
+        self.send_attachments(conv, "", &[gif_item(href, &b["width"], &b["height"])], "")
     }
 
     /// Phiên MTProto RIÊNG cho `upload.*`, cùng auth key. Máy chủ Lotus gắn mỗi phiên với loại dịch vụ của
@@ -2573,11 +3108,27 @@ impl Lotus {
                     };
                 }
                 let limit = q("limit").parse().unwrap_or(50);
+                if !q("aroundId").is_empty() || !q("afterId").is_empty() {
+                    let id = |k: &str| q(k).parse::<i64>().ok().filter(|id| *id > 0);
+                    let res = match (id("aroundId"), id("afterId")) {
+                        (Some(id), _) => self.history_around(&q("threadId"), id, limit),
+                        (_, Some(id)) => self.history_after(&q("threadId"), id, limit),
+                        _ => return respond(&stream, "400 Bad Request", &json!({ "error": "Id tin nhắn không hợp lệ." })),
+                    };
+                    return match res {
+                        Ok(v) => respond(&stream, "200 OK", &v),
+                        Err(e) => fail(e),
+                    };
+                }
                 match self.history(&q("threadId"), limit, q("beforeTs").parse().unwrap_or(0)) {
                     Ok(v) => respond(&stream, "200 OK", &v),
                     Err(e) => fail(e),
                 }
             }
+            ("GET", ["session", _, "pinned-messages"]) => match self.pinned_messages(&q("threadId")) {
+                Ok(v) => respond(&stream, "200 OK", &v),
+                Err(e) => fail(e),
+            },
             ("POST", ["session", _, "send"]) => {
                 let text = s(&req.body, "message");
                 if let Some(items) = req.body["attachments"].as_array().filter(|a| !a.is_empty()) {
@@ -2595,9 +3146,21 @@ impl Lotus {
                     Err(e) => fail(e),
                 }
             }
+            ("POST", ["session", _, "send-gif"]) => match self.send_gif(s(&req.body, "threadId"), &req.body) {
+                Ok(v) => respond(&stream, "200 OK", &v),
+                Err(e) => fail(e),
+            },
             ("POST", ["session", _, "pin-conversation"]) => {
                 let pin = req.body["pin"].as_bool().unwrap_or(true);
                 match self.toggle_pin(s(&req.body, "threadId"), pin) {
+                    Ok(v) => respond(&stream, "200 OK", &v),
+                    Err(e) => fail(e),
+                }
+            }
+            ("POST", ["session", _, "pin-message"]) => {
+                let pin = req.body["pin"].as_bool().unwrap_or(true);
+                let only_me = req.body["onlyMe"].as_bool().unwrap_or(false);
+                match self.pin_message(s(&req.body, "threadId"), i64v(&req.body["msgId"]), pin, only_me) {
                     Ok(v) => respond(&stream, "200 OK", &v),
                     Err(e) => fail(e),
                 }
@@ -2628,6 +3191,10 @@ impl Lotus {
                     Err(e) => fail(e),
                 }
             }
+            ("POST", ["session", _, "group", "leave"]) => match self.leave_group(s(&req.body, "groupId")) {
+                Ok(v) => respond(&stream, "200 OK", &v),
+                Err(e) => fail(e),
+            },
             ("POST", ["session", _, "group", "name"]) => match self.edit_chat_title(s(&req.body, "groupId"), s(&req.body, "name")) {
                 Ok(v) => respond(&stream, "200 OK", &v),
                 Err(e) => fail(e),
@@ -2638,11 +3205,11 @@ impl Lotus {
                 respond(&stream, status, &body)
             }
             ("GET", ["session", _, "reminders", "inbox"]) => {
-                respond(&stream, "200 OK", &json!({ "reminders": load_reminders() }))
+                respond(&stream, "200 OK", &json!({ "reminders": load_reminders().into_iter().filter(|r| !is_mirror(r)).collect::<Vec<_>>() }))
             }
             ("GET", ["session", _, "reminders"]) => {
                 let tid = q("threadId");
-                let list: Vec<Value> = load_reminders().into_iter().filter(|r| tid.is_empty() || r["threadId"] == tid.as_str()).collect();
+                let list: Vec<Value> = load_reminders().into_iter().filter(|r| !is_mirror(r)).filter(|r| tid.is_empty() || r["threadId"] == tid.as_str()).collect();
                 respond(&stream, "200 OK", &json!({ "reminders": list }))
             }
             ("POST", ["session", _, "read"]) => match self.read(s(&req.body, "threadId")) {
@@ -2747,6 +3314,11 @@ fn lota_confirmed(reply: &str, marks: &[&str]) -> bool {
 
 fn reminders_path() -> std::path::PathBuf {
     session_path().with_file_name("lotus-reminders.json")
+}
+
+/// Bản nhờ Lota nhắc giúp một lịch hẹn của kênh khác (Telegram) — bản chính nằm ở kênh gốc.
+fn is_mirror(r: &Value) -> bool {
+    r["reminderId"].as_str().is_some_and(|id| id.starts_with("tg-"))
 }
 
 fn load_reminders() -> Vec<Value> {
@@ -2887,14 +3459,19 @@ fn write_media(w: &mut Writer, o: &Outgoing, file_id: i64, name: &str, token: &V
         w.u32(0x8201a0d3).i32(*number).string(etag); // completedPart
     }
     let size = match o.media {
-        Media::Gif { w, h } | Media::ImageFile { w, h } | Media::Photo { w, h } => Some((w, h)),
+        Media::Gif { w, h } | Media::ImageFile { w, h } | Media::Photo { w, h } | Media::Animation { w, h } => Some((w, h)),
         Media::File => None,
     };
-    let gif = matches!(o.media, Media::Gif { .. });
+    let video = matches!(o.media, Media::Animation { .. });
+    let gif = video || matches!(o.media, Media::Gif { .. });
     w.u32(VECTOR).i32(1 + size.is_some() as i32 + gif as i32);
     w.u32(0x15590068).string(&o.name); // documentAttributeFilename (tên gốc, có dấu)
     if let Some((iw, ih)) = size {
-        w.u32(0x6c37c15c).i32(iw).i32(ih); // documentAttributeImageSize
+        if video {
+            w.u32(0x0ef02ce6).i32(0).i32(0).i32(iw).i32(ih); // documentAttributeVideo: flags duration w h
+        } else {
+            w.u32(0x6c37c15c).i32(iw).i32(ih); // documentAttributeImageSize
+        }
     }
     if gif {
         w.u32(0x11b58939); // documentAttributeAnimated
@@ -2908,6 +3485,129 @@ fn dump_raw(tag: &str, v: &Value) {
         use std::io::Write as _;
         let _ = writeln!(f, "== {tag}\n{}", serde_json::to_string_pretty(v).unwrap_or_default());
     }
+}
+
+/// Chẩn đoán: `LOTUS_PIN_LOG=1` → in JSON thô của mọi sự kiện ghim / bỏ ghim máy chủ đẩy về.
+fn pin_log(tag: &str, v: &Value) {
+    if std::env::var_os("LOTUS_PIN_LOG").is_some() {
+        eprintln!("lotus: [ghim] {tag}: {v}");
+    }
+}
+
+fn has_id(raw: &[Value], id: i64) -> bool {
+    raw.iter().any(|m| i64v(&m["id"]) == id)
+}
+
+/// Các tin liền sau tin `after` (mới → cũ, tối đa `limit`) + còn tin mới hơn nữa không. `page(offset_id, add_offset)`
+/// = một lượt getHistory `limit` tin. Chưa chắc máy chủ Lotus tính `add_offset` (nó đã bỏ qua `offset_date`) → không
+/// ra tin mới nào thì dò `offset_id` (chắc chắn dùng được) tới khi trang chạm đúng tin `after`, không để hụt tin.
+fn newer_page(after: i64, limit: i32, mut page: impl FnMut(i64, i32) -> Result<Vec<Value>, RpcError>) -> Result<(Vec<Value>, bool), RpcError> {
+    // Bỏ tin ≤ after; true = trang có chạm tới `after` (không hụt tin nào ở giữa).
+    let split = |mut raw: Vec<Value>| {
+        let n = raw.len();
+        raw.retain(|m| i64v(&m["id"]) > after);
+        let touches = raw.len() < n || (n as i32) < limit;
+        (raw, touches)
+    };
+    let (newer, _) = split(page(after + 1, -limit)?);
+    if !newer.is_empty() {
+        let more = newer.len() as i32 >= limit;
+        return Ok((newer, more));
+    }
+    let (latest, touches) = split(page(0, 0)?);
+    if touches {
+        return Ok((latest, false));
+    }
+    let (mut lo, mut hi) = (after + 1, latest.iter().map(|m| i64v(&m["id"])).min().unwrap_or(i64::MAX));
+    let mut at = after + 1 + limit as i64;
+    let mut bounded = false; // đã có cận trên thật → chia đôi thay vì nhân bước
+    for _ in 0..32 {
+        at = at.clamp(lo + 1, hi.max(lo + 1));
+        let (newer, touches) = split(page(at, 0)?);
+        if newer.is_empty() {
+            if at >= hi {
+                return Ok((latest, false)); // không có gì giữa `after` và trang mới nhất
+            }
+            lo = at;
+            at = if bounded { lo + (hi - lo) / 2 } else { after + (at - after) * 4 };
+        } else if touches {
+            return Ok((newer, true));
+        } else {
+            hi = at;
+            bounded = true;
+            at = lo + (hi - lo) / 2;
+        }
+    }
+    Err(RpcError { code: 400, message: "không nạp được đoạn tin kế tiếp".into() })
+}
+
+/// `pin_type` của messages.multiplePinnedMessageLayer139 (đọc từ app Lotus, `PinMessageBox` + menu bỏ ghim).
+/// `kind`: 0 = chat riêng, 1 = nhóm thường, 2 = siêu nhóm / kênh.
+///   ghim cho mọi người: 3 / 8 / 15 → bỏ ghim: 4 / 11 / 11
+///   ghim riêng cho tôi:  1 / 17 / 17 → bỏ ghim: 2 / 12 / 12
+fn pin_type(kind: u8, pin: bool, only_me: bool) -> i32 {
+    match (pin, only_me, kind) {
+        (true, false, 0) => 3,
+        (true, false, 1) => 8,
+        (true, false, _) => 15,
+        (true, true, 0) => 1,
+        (true, true, _) => 17,
+        (false, false, 0) => 4,
+        (false, false, _) => 11,
+        (false, true, 0) => 2,
+        (false, true, _) => 12,
+    }
+}
+
+/// Tin `msg_id` đang được ghim riêng cho tôi (loại 1 / 17) hay ghim chung? Dò mọi `multiplePinnedMessage` của tin
+/// trong JSON thô (nằm ở phần mở rộng của tin). None = không thấy thông tin ghim.
+fn pinned_only_me(raw: &Value, msg_id: i64) -> Option<bool> {
+    fn walk(v: &Value, msg_id: i64, types: &mut Vec<i64>) {
+        match v {
+            Value::Object(o) => {
+                if o.get("_").and_then(Value::as_str) == Some("multiplePinnedMessage") && i64v(&v["id"]) == msg_id {
+                    types.push(i64v(&v["type"]));
+                }
+                o.values().for_each(|c| walk(c, msg_id, types));
+            }
+            Value::Array(a) => a.iter().for_each(|c| walk(c, msg_id, types)),
+            _ => {}
+        }
+    }
+    let mut types = Vec::new();
+    walk(raw, msg_id, &mut types);
+    (!types.is_empty()).then(|| types.iter().any(|t| t & !0x10 == 1))
+}
+
+/// Tin hệ thống báo ghim / bỏ ghim tin nhắn (nhiều đời schema).
+fn is_pin_action(kind: &str) -> bool {
+    kind.starts_with("messageActionPinMessage")
+        || kind.starts_with("messageActionUnpin")
+        || kind == "messageActionUpdateSettingPinMessageLayer139"
+}
+
+/// Id các tin ghim trong userFull / chatFull / channelFull: `multiple_pinned_message` (một mục; siêu nhóm có thể là
+/// danh sách `multiple_pinned_message_list`) và / hoặc `pinned_msg_id`.
+fn pinned_ids(full: &Value) -> Vec<i64> {
+    let mut ids = vec![i64v(&full["pinned_msg_id"])];
+    for list in [&full["multiple_pinned_message"], &full["multiple_pinned_message_list"]] {
+        match list {
+            Value::Array(a) => ids.extend(a.iter().map(|p| i64v(&p["id"]))),
+            one => ids.push(i64v(&one["id"])),
+        }
+    }
+    ids.retain(|id| *id > 0);
+    ids.sort_unstable_by_key(|id| std::cmp::Reverse(*id));
+    ids.dedup();
+    ids.truncate(100);
+    ids
+}
+
+/// Phần tử `attachments` cho một ảnh động. Link kho Zalo thường không có đuôi tệp → đặt tên theo loại.
+fn gif_item(href: &str, w: &Value, h: &Value) -> Value {
+    let path = href.split(['?', '#']).next().unwrap_or(href).to_ascii_lowercase();
+    let name = if path.ends_with(".mp4") { "animation.mp4" } else { "animation.gif" };
+    json!({ "url": href, "name": name, "animation": true, "width": w, "height": h })
 }
 
 fn parse_conv(conv: &str) -> Option<ConvRef> {

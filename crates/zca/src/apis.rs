@@ -424,6 +424,18 @@ impl API {
         self.post_encrypted(&url, params).await
     }
 
+    /// `leaveGroup` — rời nhóm. `silent` = rời trong im lặng (nhóm không hiện thông báo "… đã rời nhóm").
+    pub async fn leave_group(&self, group_id: &str, silent: bool) -> Result<Value> {
+        let params = json!({
+            "grids": [group_id], // API chỉ nhận mỗi lần một nhóm
+            "imei": self.imei(),
+            "silent": if silent { 1 } else { 0 },
+            "language": self.ctx.language,
+        });
+        let url = self.svc("group", "/api/group/leave")?;
+        self.post_encrypted(&url, params).await
+    }
+
     /// `changeGroupName`.
     pub async fn change_group_name(&self, group_id: &str, name: &str) -> Result<Value> {
         let gname = if name.is_empty() { now_ms().to_string() } else { name.to_string() };
@@ -1744,6 +1756,60 @@ impl API {
             Value::String(s) => Ok(serde_json::from_str(&s).unwrap_or(Value::Array(vec![]))),
             other => Ok(other),
         }
+    }
+
+    /// `getListPinTopics` của Zalo PC — bảng ghim của nhóm: `{ items: [{ id, type, params, … }], boardVersion }`.
+    /// Mục là tin nhắn có `params` (chuỗi JSON) chứa `global_msg_id` / `client_msg_id`.
+    pub async fn get_pinned_topics(&self, group_id: &str) -> Result<Value> {
+        let url = self.svc("group_board", "/api/board/pin/list")?;
+        self.get_encrypted(&url, json!({ "groupId": group_id, "boardVersion": 0, "imei": self.imei() })).await
+    }
+
+    /// Ghim một tin lên bảng ghim của nhóm — `createGroupTopicv2` của Zalo PC với `type` 2 (MSG_TOPIC), `pinAct` 1.
+    /// `params`: `{ client_msg_id, global_msg_id, senderUid, senderName, title?, thumb?, msg_type }`.
+    pub async fn pin_group_message(&self, group_id: &str, params: &Value, emoji: &str) -> Result<Value> {
+        let url = self.svc("group_board", "/api/board/topic/createv2")?;
+        let body = json!({
+            "grid": group_id, "type": 2, "color": -16777216, "emoji": emoji, "startTime": -1, "duration": -1,
+            "params": serde_json::to_string(params)?, "repeat": 0, "src": -1, "imei": self.imei(), "pinAct": 1,
+        });
+        self.post_encrypted(&url, body).await
+    }
+
+    /// `unpinBoardItem` của Zalo PC — gỡ một mục khỏi bảng ghim của nhóm. `board_version` lấy từ `get_pinned_topics`.
+    pub async fn unpin_group_topic(&self, group_id: &str, topic_id: &Value, topic_type: i64, board_version: &Value) -> Result<Value> {
+        let url = self.svc("group_board", "/api/board/unpinv2")?;
+        let body = json!({
+            "grid": group_id, "imei": self.imei(),
+            "topic": { "topicId": topic_id, "topicType": topic_type }, "boardVersion": board_version,
+        });
+        self.get_encrypted(&url, body).await
+    }
+
+    /// `getListOneOnOnePinTopics` của Zalo PC — bảng ghim của chat riêng: `{ data: [topic…], version }`.
+    pub async fn get_friend_pinned_topics(&self, user_id: &str) -> Result<Value> {
+        let url = self.svc("friend_board", "/api/friendboard/list")?;
+        self.get_encrypted(&url, json!({ "conversationId": user_id, "version": 0 })).await
+    }
+
+    /// `createOneOnOneTopic` của Zalo PC — ghim một tin trong chat riêng. `version` lấy từ `get_friend_pinned_topics`.
+    pub async fn pin_friend_message(&self, user_id: &str, params: &Value, emoji: &str, version: &Value) -> Result<Value> {
+        let url = self.svc("friend_board", "/api/friendboard/create")?;
+        let topic = json!({
+            "color": -16777216, "duration": -1, "emoji": emoji, "params": serde_json::to_string(params)?,
+            "repeat": 0, "startTime": -1, "type": 2, "src": -1, "pinAct": 1,
+        });
+        self.get_encrypted(&url, json!({ "conversationId": user_id, "topic": topic, "version": version, "lang": self.ctx.language })).await
+    }
+
+    /// `unpinOneOnOneTopics` của Zalo PC — gỡ một mục khỏi bảng ghim của chat riêng.
+    pub async fn unpin_friend_topic(&self, user_id: &str, topic_id: &Value, topic_type: i64, version: &Value) -> Result<Value> {
+        let url = self.svc("friend_board", "/api/friendboard/multi_unpin")?;
+        let body = json!({
+            "conversationId": user_id, "topics": [{ "topicId": topic_id, "topicType": topic_type }],
+            "version": version, "lang": self.ctx.language,
+        });
+        self.get_encrypted(&url, body).await
     }
 
     /// `editReminder` — sửa nhắc hẹn. Port của `apis/editReminder.ts`.

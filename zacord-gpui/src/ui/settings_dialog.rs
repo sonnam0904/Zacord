@@ -470,7 +470,7 @@ impl SettingsDialog {
                 "Khôi phục là GỘP: chỉ thêm tin nhắn còn thiếu, tin đã có giữ nguyên, không bao giờ bị trùng. Có thể dùng kết hợp với “Đồng bộ từ điện thoại” theo thứ tự bất kỳ để hai nguồn bù tin thiếu cho nhau.",
             ))
             .child(muted(
-                "Lịch sử clipboard đi kèm khi bạn đặt mật khẩu lúc sao lưu: nội dung được mã hoá bằng mật khẩu đó \
+                "Đặt mật khẩu lúc sao lưu thì lịch sử clipboard được đưa vào, cùng Ví QR được mã hoá bằng mật khẩu đó \
                  (PBKDF2-HMAC-SHA-512 → AES-256-GCM); khôi phục ở máy mới cần nhập đúng mật khẩu.",
             ))
             .child(div().text_size(px(12.)).text_color(rgb(theme::TEXT_DIM)).child(

@@ -1,0 +1,19 @@
+[package]
+name = "zacord-keystore"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Khoá chính của Zacord trong kho khoá của hệ điều hành (Secret Service / KWallet, Credential Manager, Keychain)"
+
+[dependencies]
+# Secret Service (Linux, qua zbus — không cần libdbus), Credential Manager (Windows), Keychain (macOS).
+keyring = "4"
+aes-gcm = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+
+# KWallet đời cũ (chưa phục vụ chuẩn Secret Service) — gọi thẳng qua D-Bus.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

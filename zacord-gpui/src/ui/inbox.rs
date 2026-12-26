@@ -98,7 +98,7 @@ impl MsgCard {
 
     fn from_bookmark(b: &bookmarks::Bookmark) -> Self {
         MsgCard {
-            kind: if b.lotus { AccountKind::Lotus } else { AccountKind::Zalo },
+            kind: b.account,
             key: b.key(),
             conv_id: b.conv_id.clone(),
             ty: b.ty,
@@ -115,7 +115,7 @@ impl MsgCard {
     fn jump_event(&self, title: &str) -> AppEvent {
         AppEvent::JumpToMessage(json!({
             // Kênh chat của tin → MainWindow chuyển sang đúng tài khoản trước khi mở.
-            "account": if self.kind == AccountKind::Lotus { "lotus" } else { "zalo" },
+            "account": self.kind.slug(),
             "convId": self.conv_id,
             "type": if self.ty == ThreadType::Group { "group" } else { "user" },
             "name": title,
@@ -363,7 +363,7 @@ impl InboxDialog {
         let mut cards: Vec<MsgCard> = self
             .accounts
             .iter()
-            .flat_map(|a| bookmarks::list(a.kind == AccountKind::Lotus))
+            .flat_map(|a| bookmarks::list(a.kind))
             .map(|b| MsgCard::from_bookmark(&b))
             .collect();
         cards.sort_by_key(|c| std::cmp::Reverse(c.ts));

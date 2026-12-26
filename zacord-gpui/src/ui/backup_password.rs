@@ -102,22 +102,22 @@ impl Render for BackupPasswordDialog {
                     .p(px(16.))
                     .child(if export {
                         muted(
-                            "Lịch sử clipboard được mã hoá bằng mật khẩu này (PBKDF2-HMAC-SHA-512 → AES-256-GCM) để \
+                            "Lịch sử clipboard và Ví QR được mã hoá bằng mật khẩu này (PBKDF2-HMAC-SHA-512 → AES-256-GCM) để \
                              khôi phục được ở máy khác. Khi khôi phục phải nhập đúng mật khẩu — quên mật khẩu thì \
-                             không lấy lại được lịch sử clipboard (dữ liệu khác vẫn khôi phục bình thường).",
+                             không lấy lại được hai phần đó (dữ liệu khác vẫn khôi phục bình thường).",
                         )
                     } else {
                         muted(
-                            "Nhập mật khẩu đã đặt khi sao lưu để khôi phục cả lịch sử clipboard. Sai mật khẩu thì \
+                            "Nhập mật khẩu đã đặt khi sao lưu để khôi phục cả lịch sử clipboard và Ví QR. Sai mật khẩu thì \
                              chưa có gì được khôi phục — bạn có thể thử lại.",
                         )
                     })
                     .child(ui::input_box(&self.password))
                     .when(export, |d| d.child(ui::input_box(&self.confirm)))
                     .child(div().text_size(px(12.)).text_color(rgb(theme::TEXT_DIM)).child(if export {
-                        "Để trống = sao lưu mọi thứ trừ lịch sử clipboard."
+                        "Để trống = không kèm lịch sử clipboard; Ví QR vẫn đi kèm nhưng KHÔNG được mã hoá, như tin nhắn."
                     } else {
-                        "Để trống nếu bản sao lưu không đặt mật khẩu — mọi dữ liệu khác vẫn được khôi phục, chỉ bỏ qua lịch sử clipboard."
+                        "Để trống nếu bản sao lưu không đặt mật khẩu — mọi dữ liệu khác vẫn được khôi phục, chỉ bỏ qua phần có mật khẩu (lịch sử clipboard, Ví QR)."
                     }))
                     .when_some(self.error.clone(), |d, e| d.child(div().text_size(px(13.)).text_color(rgb(theme::RED)).child(e))),
             )

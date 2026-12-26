@@ -1,0 +1,38 @@
+[package]
+name = "telecord-server"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Backend Telegram cho Zacord: cầu REST + SSE giữa GUI Zacord và máy chủ Telegram (MTProto)"
+
+[workspace]
+
+[dependencies]
+serde_json = "1"
+# Khoá trong kho khoá của hệ điều hành: mã hoá tệp phiên + mã gọi máy chủ.
+zacord-keystore = { path = "../zacord-keystore" }
+sha1 = "0.10"
+sha2 = "0.10"
+aes = "0.8"
+num-bigint = "0.4"
+flate2 = "1"
+# Số ngẫu nhiên của hệ điều hành — khoá MTProto.
+getrandom = "0.2"
+# Mật khẩu hai lớp (SRP): PBKDF2-HMAC-SHA512 100 000 vòng.
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+# Tệp gửi đi có thể là URL (ảnh dán từ web) → tải về trước khi đẩy lên Telegram.
+ureq = "2"
+# Ảnh gửi dạng "ảnh" phải là JPEG → đổi PNG / WebP / BMP, thu nhỏ ảnh quá lớn.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
+
+# Mã hoá chậm gấp chục lần khi chưa tối ưu → tối ưu riêng các crate này kể cả ở bản dev.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.num-bigint]
+opt-level = 3

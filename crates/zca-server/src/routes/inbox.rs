@@ -57,58 +57,6 @@ pub async fn me(State(state): State<Arc<AppState>>, Path(session_id): Path<Strin
     ok(json!({ "uid": uid, "ids": ids, "names": names }))
 }
 
-#[derive(Deserialize)]
-pub struct BankQuery {
-    #[serde(rename = "convId")]
-    conv_id: Option<String>,
-}
-
-/// `GET /:sessionId/bank-accounts?convId=` — Ví QR (tài khoản ngân hàng đã lưu).
-pub async fn list_bank_accounts(
-    State(state): State<Arc<AppState>>,
-    Path(session_id): Path<String>,
-    Query(q): Query<BankQuery>,
-) -> Response {
-    let session = match require_session(&state, &session_id).await {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let uid = session.api.get_context().uid.clone();
-    let conv = q.conv_id.filter(|c| !c.is_empty());
-    ok(json!({ "accounts": state.store.bank_accounts(&uid, conv.as_deref()).await }))
-}
-
-/// `POST /:sessionId/bank-accounts` — lưu tài khoản ngân hàng {convId, threadType, bin, bankName, account,
-/// holder, amount, purpose, vietqr, qrImage, logo, label, msgId, cliMsgId}.
-pub async fn save_bank_account(
-    State(state): State<Arc<AppState>>,
-    Path(session_id): Path<String>,
-    body: Option<Json<Value>>,
-) -> Response {
-    let b = body_or_empty(body);
-    let session = match require_session(&state, &session_id).await {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let uid = session.api.get_context().uid.clone();
-    match state.store.save_bank_account(&uid, &b).await {
-        Some(id) => ok(json!({ "success": true, "id": id })),
-        None => bad_request("Thiếu số tài khoản"),
-    }
-}
-
-pub async fn delete_bank_account(
-    State(state): State<Arc<AppState>>,
-    Path((session_id, id)): Path<(String, i64)>,
-) -> Response {
-    let session = match require_session(&state, &session_id).await {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let uid = session.api.get_context().uid.clone();
-    ok(json!({ "success": state.store.delete_bank_account(&uid, id).await }))
-}
-
 pub async fn list_scheduled(State(state): State<Arc<AppState>>, Path(session_id): Path<String>) -> Response {
     let session = match require_session(&state, &session_id).await {
         Ok(s) => s,

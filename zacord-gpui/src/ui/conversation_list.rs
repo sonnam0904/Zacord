@@ -60,7 +60,7 @@ pub enum ConvListEvent {
     Unfriended { thread_id: String },
     /// Mở hộp thoại tạo (folder_id None) / sửa thư mục; `add_conv` = hội thoại thêm sẵn vào thư mục mới.
     EditFolder { folder_id: Option<String>, add_conv: Option<String> },
-    /// Hội thoại đang mở vừa bị khoá vào kho bảo mật (Lotus) → khu chat + sidebar phải phải đóng nó lại.
+    /// Hội thoại đang mở vừa bị khoá vào kho bảo mật (Lotus) hoặc vừa rời nhóm → khu chat + sidebar phải phải đóng nó lại.
     CloseThread { thread_id: String },
     /// Nút đăng xuất ở user panel góc dưới.
     LogoutRequested,
@@ -197,6 +197,12 @@ pub struct ConversationList {
     aliases: HashMap<String, String>,
     closed: HashMap<String, i64>,
     muted: HashMap<String, i64>,
+    /// Telegram: hội thoại đang tắt thông báo TRÊN MÁY CHỦ → mốc hết tắt (ms, -1 = mãi). Với Telegram đây là nguồn
+    /// duy nhất (`muted` lưu trên máy chỉ dùng cho Zalo / Lotus) nên bật lại trên điện thoại là theo ngay.
+    server_muted: HashMap<String, i64>,
+    /// Telegram: loại của từng hội thoại theo máy chủ → (kênh phát tin, bot, ngoài danh bạ, trong Lưu trữ) —
+    /// thư mục đồng bộ từ Telegram lọc theo các loại này.
+    kinds: HashMap<String, (bool, bool, bool, bool)>,
     selected: Option<String>,
     menu: Option<ConvMenu>,
     toast: Option<(SharedString, bool)>, // (nội dung, là lỗi?) — tự ẩn sau vài giây
@@ -251,6 +257,8 @@ impl ConversationList {
             aliases: load_map(&key(KEY_ALIASES), |v| v.as_str().map(str::to_string)),
             closed: load_map(&key(KEY_CLOSED), Value::as_i64),
             muted: load_map(&key(KEY_MUTED), Value::as_i64),
+            server_muted: HashMap::new(),
+            kinds: HashMap::new(),
             client,
             selected: None,
             menu: None,
@@ -305,6 +313,8 @@ impl ConversationList {
     /// local như thư mục, ghim, biệt danh vẫn giữ cho lần đăng nhập sau).
     pub fn reset_session(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
+        self.server_muted.clear();
+        self.kinds.clear();
         self.visible.clear();
         self.shown.clear();
         self.selected = None;
@@ -376,11 +386,15 @@ impl ConversationList {
     // ---- thư mục hội thoại ----
 
     fn facts<'a>(&self, row: &'a Row) -> ConvFacts<'a> {
+        let (channel, bot, non_contact, archived) = self.kinds.get(&row.conv_id).copied().unwrap_or_default();
         ConvFacts {
+            channel,
+            bot,
+            archived,
             id: &row.conv_id,
             group: row.ty == ThreadType::Group,
             oa: row.is_oa,
-            stranger: row.is_stranger,
+            stranger: row.is_stranger || non_contact,
             unread: row.unread > 0,
             muted: row.is_ignored || self.is_muted(&row.conv_id),
             ignored: row.is_ignored,
@@ -414,6 +428,12 @@ impl ConversationList {
     /// Tạo mới / cập nhật thư mục (theo id).
     pub fn upsert_folder(&mut self, folder: ChatFolder, cx: &mut Context<Self>) {
         match self.folders.iter_mut().find(|f| f.id == folder.id) {
+            // Thư mục đồng bộ từ Telegram: chỉ nhận icon / màu, nội dung do Telegram quyết định.
+            Some(f) if f.is_synced() => {
+                f.icon = folder.icon;
+                f.color = folder.color;
+                f.custom_look = true;
+            }
             Some(f) => *f = folder,
             None => self.folders.push(folder),
         }
@@ -421,7 +441,26 @@ impl ConversationList {
         cx.notify();
     }
 
+    /// Thư mục vừa lấy từ máy chủ (Telegram) → ghép vào danh sách thư mục (xem `chat_folders::merge_synced`).
+    pub fn sync_server_folders(&mut self, remote: &[Value], cx: &mut Context<Self>) {
+        let remote: Vec<ChatFolder> = remote.iter().filter_map(ChatFolder::from_json).collect();
+        let merged = chat_folders::merge_synced(&self.folders, remote);
+        if merged == self.folders {
+            return;
+        }
+        self.folders = merged;
+        chat_folders::save(self.client.kind(), &self.folders);
+        // Thư mục đang xem vừa bị xoá trên máy chủ → về "tất cả hội thoại".
+        if self.active_folder.as_ref().is_some_and(|id| !self.folders.iter().any(|f| &f.id == id)) {
+            self.set_active_folder(None, cx);
+        }
+        cx.notify();
+    }
+
     pub fn delete_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.folders.iter().any(|f| f.id == id && f.is_synced()) {
+            return; // xoá trên Telegram; xoá ở đây thì lượt đồng bộ tới lại hiện
+        }
         self.folders.retain(|f| f.id != id);
         chat_folders::save(self.client.kind(), &self.folders);
         if self.active_folder.as_deref() == Some(id) {
@@ -430,14 +469,20 @@ impl ConversationList {
         cx.notify();
     }
 
+    /// Đổi chỗ được không: còn chỗ và cả hai thư mục đều tự tạo trên máy (thư mục Telegram giữ thứ tự của Telegram).
+    pub fn can_move_folder(&self, id: &str, delta: isize) -> bool {
+        let Some(ix) = self.folders.iter().position(|f| f.id == id) else { return false };
+        let Some(other) = ix.checked_add_signed(delta).and_then(|to| self.folders.get(to)) else { return false };
+        !self.folders[ix].is_synced() && !other.is_synced()
+    }
+
     /// Đổi vị trí thư mục `id` lên (-1) / xuống (+1) trên rail.
     pub fn move_folder(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
-        let Some(ix) = self.folders.iter().position(|f| f.id == id) else { return };
-        let to = ix as isize + delta;
-        if to < 0 || to as usize >= self.folders.len() {
+        if !self.can_move_folder(id, delta) {
             return;
         }
-        self.folders.swap(ix, to as usize);
+        let Some(ix) = self.folders.iter().position(|f| f.id == id) else { return };
+        self.folders.swap(ix, (ix as isize + delta) as usize);
         chat_folders::save(self.client.kind(), &self.folders);
         cx.notify();
     }
@@ -475,6 +520,10 @@ impl ConversationList {
 
     /// Thêm / bỏ hội thoại khỏi một thư mục (menu chuột phải).
     fn toggle_in_folder(&mut self, folder_id: &str, conv_id: &str, cx: &mut Context<Self>) {
+        if let Some(f) = self.folders.iter().find(|f| f.id == folder_id && f.is_synced()) {
+            let note = format!("“{}” đồng bộ từ Telegram — thêm / bỏ hội thoại trong app Telegram", f.name);
+            return self.show_toast(note, true, cx);
+        }
         let Some(row) = self.row_by_id(conv_id).cloned() else { return };
         let facts = self.facts(&row);
         let muted = facts.muted;
@@ -497,6 +546,8 @@ impl ConversationList {
         self.folders
             .iter()
             .filter(|f| self.active_folder.as_deref() != Some(f.id.as_str()))
+            // Thư mục Telegram gom mọi chat riêng (vd "Personal") → nhãn hiện ở gần như mọi dòng, không có ích → bỏ.
+            .filter(|f| !(f.is_synced() && f.types.iter().any(|t| t == "contacts" || t == "non_contacts")))
             // Trùng nhãn đã vẽ sẵn ("Người lạ" / "OA" / dấu "#" của nhóm) → bỏ.
             .filter(|f| {
                 !(row.is_stranger && f.is_only_type("non_contacts"))
@@ -513,9 +564,26 @@ impl ConversationList {
         self.aliases.get(&row.conv_id).filter(|a| !a.is_empty()).map(String::as_str).unwrap_or(&row.title)
     }
 
+    /// Trạng thái tắt âm do máy chủ giữ (Telegram)?
+    fn mute_on_server(&self) -> bool {
+        self.client.kind() == AccountKind::Telegram
+    }
+
+    /// Telegram: hội thoại vừa tắt / bật thông báo ở thiết bị khác. Hội thoại trong Lưu trữ luôn tính là tắt âm.
+    pub fn apply_server_mute(&mut self, conv_id: &str, until: i64, cx: &mut Context<Self>) {
+        let archived = self.kinds.get(conv_id).is_some_and(|k| k.3);
+        if until == 0 && !archived {
+            self.server_muted.remove(conv_id);
+        } else {
+            self.server_muted.insert(conv_id.to_string(), if archived { -1 } else { until });
+        }
+        cx.notify();
+    }
+
     /// Hội thoại đang tắt âm (chưa hết hạn)?
     pub fn is_muted(&self, conv_id: &str) -> bool {
-        self.muted.get(conv_id).is_some_and(|&until| until < 0 || until > now_ms())
+        let map = if self.mute_on_server() { &self.server_muted } else { &self.muted };
+        map.get(conv_id).is_some_and(|&until| until < 0 || until > now_ms())
     }
 
     /// Hội thoại đã "đóng" và chưa có tin mới hơn mốc đóng → ẩn khỏi danh sách.
@@ -542,6 +610,12 @@ impl ConversationList {
         } else {
             Vec::new()
         };
+        self.server_muted = convs.iter().filter(|c| c.muted_until != 0).map(|c| (c.latest.conv_id.clone(), c.muted_until)).collect();
+        self.kinds = convs
+            .iter()
+            .filter(|c| c.is_channel || c.is_bot || c.is_non_contact || c.is_archived)
+            .map(|c| (c.latest.conv_id.clone(), (c.is_channel, c.is_bot, c.is_non_contact, c.is_archived)))
+            .collect();
         self.rows = convs
             .iter()
             .filter(|c| !self.vault.hidden.contains(&c.latest.conv_id))
@@ -1036,7 +1110,7 @@ impl ConversationList {
     }
 
     /// Hiện thông báo ngắn ở chân sidebar (tự ẩn sau 3 giây).
-    fn show_toast(&mut self, text: impl Into<SharedString>, is_error: bool, cx: &mut Context<Self>) {
+    pub fn show_toast(&mut self, text: impl Into<SharedString>, is_error: bool, cx: &mut Context<Self>) {
         self.toast_gen += 1;
         let generation = self.toast_gen;
         self.toast = Some((text.into(), is_error));
@@ -1253,6 +1327,49 @@ impl ConversationList {
         );
     }
 
+    /// "Rời nhóm trong im lặng" (Zalo) / "Rời nhóm" (Lotus: giao thức không có kiểu rời im lặng → nói rõ
+    /// trong hộp xác nhận). Rời xong thì ẩn hội thoại; tin cũ vẫn còn trên máy.
+    fn leave_group(&mut self, conv_id: &str, cx: &mut Context<Self>) {
+        let Some(row) = self.row_by_id(conv_id) else { return };
+        let name = self.display_title(row).to_string();
+        let id = conv_id.to_string();
+        let silent = self.client.is_zalo();
+        let body = if silent {
+            format!("Bạn sẽ rời nhóm “{name}”. Nhóm không hiện thông báo bạn đã rời, và bạn không nhận tin nhắn của nhóm nữa.")
+        } else {
+            format!(
+                "Bạn sẽ rời nhóm “{name}” và không nhận tin nhắn của nhóm nữa.\n\nLưu ý: {} không hỗ trợ rời trong im lặng — các thành viên sẽ thấy thông báo bạn đã rời nhóm.",
+                self.client.kind().service_name()
+            )
+        };
+        self.confirm(
+            format!("Rời nhóm '{name}'"),
+            body,
+            "Rời nhóm",
+            move |this, cx| {
+                let (id, gid) = (id.clone(), id.clone());
+                let done = if silent { "Đã rời nhóm trong im lặng" } else { "Đã rời nhóm" };
+                this.run_api(
+                    move |client| client.leave_group(&gid, silent),
+                    done.into(),
+                    move |this, cx| {
+                        // Thông báo "đã rời nhóm" có thể tới ngay sau đó → mốc ẩn lùi thêm 2 phút để nó không
+                        // làm hội thoại hiện lại. Được thêm vào nhóm về sau thì tin mới vẫn mở lại như thường.
+                        this.closed.insert(id.clone(), now_ms() + 120_000);
+                        save_map(&this.client.setting_key(KEY_CLOSED), &this.closed);
+                        if this.selected.as_deref() == Some(id.as_str()) {
+                            this.selected = None;
+                            cx.emit(ConvListEvent::CloseThread { thread_id: id.clone() });
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                );
+            },
+            cx,
+        );
+    }
+
     /// "Mời Vào Nhóm › <nhóm>": thêm người của DM này vào nhóm đã chọn.
     fn invite_to_group(&mut self, user_id: &str, group_id: &str, group_name: &str, cx: &mut Context<Self>) {
         let (uid, gid) = (user_id.to_string(), group_id.to_string());
@@ -1268,17 +1385,34 @@ impl ConversationList {
     fn set_mute(&mut self, conv_id: &str, secs: Option<i64>, cx: &mut Context<Self>) {
         let Some(ty) = self.row_by_id(conv_id).map(|r| r.ty) else { return };
         let secs = secs.map(|s| if s == UNTIL_8AM { secs_until_8am() } else { s });
+        let on_server = self.mute_on_server();
+        let map = if on_server { &mut self.server_muted } else { &mut self.muted };
+        let before = map.get(conv_id).copied();
         match secs {
-            Some(s) => self.muted.insert(conv_id.to_string(), if s < 0 { -1 } else { now_ms() + s * 1000 }),
-            None => self.muted.remove(conv_id),
+            Some(s) => map.insert(conv_id.to_string(), if s < 0 { -1 } else { now_ms() + s * 1000 }),
+            None => map.remove(conv_id),
         };
-        // Dọn các mốc đã hết hạn.
-        let now = now_ms();
-        self.muted.retain(|_, until| *until < 0 || *until > now);
-        save_map(&self.client.setting_key(KEY_MUTED), &self.muted);
+        if !on_server {
+            // Dọn các mốc đã hết hạn.
+            let now = now_ms();
+            self.muted.retain(|_, until| *until < 0 || *until > now);
+            save_map(&self.client.setting_key(KEY_MUTED), &self.muted);
+        }
         cx.notify();
         let id = conv_id.to_string();
         let ok_text = if secs.is_some() { "Đã tắt âm hội thoại" } else { "Đã bật âm hội thoại" };
+        if on_server {
+            let (client, conv) = (self.client.clone(), id.clone());
+            ui::api(cx, move || client.set_mute(&id, ty, secs.is_some(), secs.unwrap_or(-1)), move |this, result, cx| match result {
+                Ok(_) => this.show_toast(ok_text, false, cx),
+                Err(e) => {
+                    // Máy chủ không nhận → trả về trạng thái cũ.
+                    this.apply_server_mute(&conv, before.unwrap_or(0), cx);
+                    this.show_toast(format!("Lỗi: {}", e.message), true, cx);
+                }
+            });
+            return;
+        }
         self.run_api(
             move |client| client.set_mute(&id, ty, secs.is_some(), secs.unwrap_or(-1)),
             ok_text.into(),
@@ -1545,6 +1679,7 @@ impl ConversationList {
                         .rounded(px(4.))
                         .cursor_pointer()
                         .text_color(rgb(theme::TEXT))
+                        .when(folder.is_synced(), |d| d.opacity(0.5))
                         .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::WHITE)))
                         .child(icons::icon(&folder.icon, 16.0, folder.color_rgb().unwrap_or(theme::TEXT_MUTED)))
                         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(folder.name.clone())))
@@ -1606,6 +1741,14 @@ impl ConversationList {
                 mute = mute.child(div().absolute().left(relative(1.)).bottom(px(-6.)).pl(px(10.)).child(list));
             }
             panel = panel.child(mute);
+        }
+        if ty == ThreadType::Group {
+            let label = if self.client.is_zalo() { "Rời nhóm trong im lặng" } else { "Rời nhóm" };
+            panel = panel.child(Self::menu_separator()).child(
+                Self::menu_item("cm-leave", label, true, true)
+                    .on_hover(Self::unhover(cx))
+                    .on_click(act!(|this: &mut Self, id: &str, cx| this.leave_group(id, cx))),
+            );
         }
 
         Some(
@@ -1899,7 +2042,7 @@ impl Render for ConversationList {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme::TEXT_BRIGHT))
                     .hover(|s| s.bg(rgb(theme::BG_HOVER)))
-                    .child(if self.client.is_lotus() { "Lotus Chat" } else { "Zalo" })
+                    .child(self.client.kind().service_name())
                     .child(icons::icon("chevron-down", 14.0, theme::TEXT_BRIGHT)),
             )
             // Nút "Bạn bè" (mở danh bạ).

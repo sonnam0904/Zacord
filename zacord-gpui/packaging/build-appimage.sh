@@ -19,6 +19,7 @@ ARCH="$(uname -m)"
 echo "▶ [1/5] Build backend + GUI (release)..."
 ( cd "$ROOT" && cargo build --release -p zca-server )
 ( cd "$ROOT/crates/locord-server" && env -u CARGO_TARGET_DIR cargo build --release )   # backend Lotus Chat
+( cd "$ROOT/crates/telecord-server" && env -u CARGO_TARGET_DIR cargo build --release ) # backend Telegram
 ( cd "$SRC" && cargo build --release )
 
 echo "▶ [2/5] Dựng AppDir..."
@@ -27,6 +28,7 @@ mkdir -p "$APPDIR/usr/bin"
 cp "$SRC/target/release/zacord-gpui"  "$APPDIR/usr/bin/zacord-bin"
 cp "$ROOT/target/release/zca-server"  "$APPDIR/usr/bin/zca-server"
 cp "$ROOT/crates/locord-server/target/release/locord-server" "$APPDIR/usr/bin/locord-server"
+cp "$ROOT/crates/telecord-server/target/release/telecord-server" "$APPDIR/usr/bin/telecord-server"
 # icon + desktop (linuxdeploy cần ở root AppDir)
 cp "$SRC/assets/zacord-icon-256.png" "$APPDIR/zacord.png"
 install -Dm644 "$SRC/assets/zacord-icon-256.png" \
@@ -49,6 +51,7 @@ echo "▶ [4/5] Bundle deps (linuxdeploy)..."
 	--executable "$APPDIR/usr/bin/zacord-bin" \
 	--executable "$APPDIR/usr/bin/zca-server" \
 	--executable "$APPDIR/usr/bin/locord-server" \
+	--executable "$APPDIR/usr/bin/telecord-server" \
 	--desktop-file "$APPDIR/zacord.desktop" \
 	--icon-file "$APPDIR/zacord.png" \
 	--custom-apprun "$SRC/packaging/zacord-launcher.sh"

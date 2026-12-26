@@ -8,7 +8,9 @@
 //   after               hẹn giờ một lần (QTimer::singleShot)
 //   các widget nhỏ      nút, tooltip, khung dialog, ô nhập có nền…
 
+pub mod bank_logo;
 pub mod bookmarks;
+pub mod local_pins;
 pub mod debug_dump;
 pub mod emoji;
 pub mod inbox;
@@ -161,12 +163,10 @@ pub struct AccountRef {
     pub conv_list: gpui::Entity<conversation_list::ConversationList>,
 }
 
-/// Nhãn nhỏ cho biết mục thuộc kênh nào (Zalo xanh / Lotus tím) — chỉ hiện khi gộp từ 2 kênh trở lên.
+/// Nhãn nhỏ cho biết mục thuộc kênh nào (Zalo xanh / Lotus tím / Telegram xanh nhạt) — chỉ hiện khi gộp từ
+/// 2 kênh trở lên.
 pub fn account_tag(kind: crate::bridge::AccountKind) -> Div {
-    match kind {
-        crate::bridge::AccountKind::Zalo => badge("Zalo", 0x0068ff, theme::WHITE),
-        crate::bridge::AccountKind::Lotus => badge("Lotus", 0x8e2a8e, theme::WHITE),
-    }
+    badge(kind.short_name(), kind.accent(), theme::WHITE)
 }
 
 /// Đích của hiệu ứng [`AppEvent::FlyTo`] — một nút trên thanh tiêu đề.

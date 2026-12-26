@@ -31,6 +31,9 @@ pub const INCLUDE_TYPES: &[(&str, &str)] =
     &[("contacts", "Bạn bè"), ("non_contacts", "Người lạ"), ("groups", "Nhóm"), ("oa", "Official Account")];
 /// Loại hội thoại riêng của Lotus Chat (tab "Convo" / "Mặc kệ" của app Lotus).
 pub const LOTUS_TYPES: &[(&str, &str)] = &[("convo", "Convo"), ("ignored", "Mặc kệ")];
+/// Loại hội thoại của Telegram (như màn Thư mục chat của app Telegram).
+pub const TELEGRAM_TYPES: &[(&str, &str)] =
+    &[("contacts", "Danh bạ"), ("non_contacts", "Ngoài danh bạ"), ("groups", "Nhóm"), ("channels", "Kênh"), ("bots", "Bot")];
 /// Loại hội thoại có thể loại trừ.
 pub const EXCLUDE_TYPES: &[(&str, &str)] = &[("muted", "Đã tắt âm"), ("read", "Đã đọc")];
 /// Bảng màu nhãn (chỉ số lưu trong `ChatFolder::color`).
@@ -40,6 +43,7 @@ const GREY: u32 = 0x80848e;
 const GREY_IX: usize = 7;
 /// Màu cũ (xanh) của thư mục Người lạ mặc định — bản trước dùng màu này.
 const OLD_STRANGER_COLOR: usize = 4;
+const GROUPS_FOLDER_ID: &str = "default-groups";
 const STRANGER_FOLDER_ID: &str = "default-non_contacts";
 /// Icon chọn được cho thư mục.
 pub const ICONS: &[&str] = &[
@@ -58,6 +62,8 @@ pub struct ChatFolder {
     pub exclude: Vec<String>,
     pub types: Vec<String>,
     pub exclude_types: Vec<String>,
+    /// Thư mục đồng bộ từ Telegram mà người dùng đã chọn lại icon / màu trong Zacord → giữ khi đồng bộ.
+    pub custom_look: bool,
 }
 
 /// Thông tin một hội thoại cần để xét thuộc thư mục.
@@ -72,6 +78,12 @@ pub struct ConvFacts<'a> {
     pub ignored: bool,
     /// Lotus: hội thoại Convo.
     pub convo: bool,
+    /// Telegram: kênh phát tin (loại "channels", tách khỏi "groups").
+    pub channel: bool,
+    /// Telegram: chat với bot (loại "bots").
+    pub bot: bool,
+    /// Telegram: nằm trong Lưu trữ (loại trừ được bằng "archived").
+    pub archived: bool,
 }
 
 impl ChatFolder {
@@ -79,7 +91,12 @@ impl ChatFolder {
         ChatFolder { id: format!("f{}", chrono::Utc::now().timestamp_millis()), icon: "folder".into(), ..Default::default() }
     }
 
-    fn from_json(v: &Value) -> Option<Self> {
+    /// Thư mục đồng bộ từ máy chủ (Telegram) — id mang tiền tố "tg-"; nội dung do máy chủ quyết định.
+    pub fn is_synced(&self) -> bool {
+        self.id.starts_with(SYNCED_PREFIX)
+    }
+
+    pub fn from_json(v: &Value) -> Option<Self> {
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let list = |k: &str| -> Vec<String> {
             v.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
@@ -97,6 +114,7 @@ impl ChatFolder {
             exclude: list("exclude"),
             types: list("types"),
             exclude_types: list("excludeTypes"),
+            custom_look: v.get("customLook").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 
@@ -110,6 +128,7 @@ impl ChatFolder {
             "exclude": self.exclude,
             "types": self.types,
             "excludeTypes": self.exclude_types,
+            "customLook": self.custom_look,
         })
     }
 
@@ -129,6 +148,7 @@ impl ChatFolder {
         if has(&self.exclude, f.id)
             || (f.muted && has(&self.exclude_types, "muted"))
             || (!f.unread && has(&self.exclude_types, "read"))
+            || (f.archived && has(&self.exclude_types, "archived"))
         {
             return false;
         }
@@ -140,6 +160,13 @@ impl ChatFolder {
         }
         if f.ignored && has(&self.types, "ignored") {
             return true;
+        }
+        // Telegram tách kênh phát tin khỏi nhóm, bot khỏi người dùng.
+        if f.channel {
+            return has(&self.types, "channels");
+        }
+        if f.bot {
+            return has(&self.types, "bots");
         }
         let dm = !f.group && !f.oa;
         (f.group && has(&self.types, "groups"))
@@ -169,6 +196,36 @@ impl ChatFolder {
     }
 }
 
+const SYNCED_PREFIX: &str = "tg-";
+
+/// Ghép thư mục vừa lấy từ máy chủ (`remote`, đúng thứ tự của dịch vụ) vào danh sách đang có: thư mục đồng bộ
+/// xếp theo thứ tự máy chủ, "Nhóm" tạo sẵn đứng trên cùng, thư mục tự tạo khác giữ nguyên phía sau; thư mục đồng bộ không còn trên
+/// máy chủ thì bỏ. Icon / màu người dùng đã chọn lại trên máy cho thư mục đồng bộ được giữ.
+pub fn merge_synced(local: &[ChatFolder], remote: Vec<ChatFolder>) -> Vec<ChatFolder> {
+    let mut out: Vec<ChatFolder> = remote
+        .into_iter()
+        .filter(ChatFolder::is_synced)
+        .map(|mut r| {
+            if let Some(old) = local.iter().find(|l| l.id == r.id && l.custom_look) {
+                r.icon = old.icon.clone();
+                r.color = old.color;
+                r.custom_look = true;
+            }
+            r
+        })
+        .collect();
+    // "Nhóm" tạo sẵn đứng trên cùng, trước các thư mục của dịch vụ; thư mục tự tạo khác đứng sau.
+    let has_synced = !out.is_empty();
+    for l in local.iter().filter(|l| !l.is_synced()) {
+        if has_synced && l.id == GROUPS_FOLDER_ID {
+            out.insert(0, l.clone());
+        } else {
+            out.push(l.clone());
+        }
+    }
+    out
+}
+
 /// Thư mục tạo sẵn cho người dùng mới: (tên, icon, màu, loại hội thoại). Xoá / sửa như thư mục thường.
 const DEFAULTS: &[(&str, &str, usize, &str)] = &[("Nhóm", "hash", 3, "groups"), ("Người lạ", "person", GREY_IX, "non_contacts")];
 
@@ -195,8 +252,8 @@ fn defaults(kind: AccountKind) -> Vec<ChatFolder> {
     let lotus = if kind == AccountKind::Lotus { LOTUS_DEFAULTS } else { &[] };
     DEFAULTS
         .iter()
-        // Lotus không có khái niệm "người lạ" → thay bằng "Mặc kệ".
-        .filter(|d| !(kind == AccountKind::Lotus && d.3 == "non_contacts"))
+        // Lotus / Telegram không có khái niệm "người lạ" (Lotus thay bằng "Mặc kệ").
+        .filter(|d| !(kind.is_mtproto() && d.3 == "non_contacts"))
         .chain(lotus)
         .map(|&(name, icon, color, ty)| ChatFolder {
             id: format!("default-{ty}"),
@@ -207,6 +264,7 @@ fn defaults(kind: AccountKind) -> Vec<ChatFolder> {
             exclude: Vec::new(),
             types: vec![ty.to_string()],
             exclude_types: Vec::new(),
+            custom_look: false,
         })
         .collect()
 }
@@ -312,8 +370,8 @@ pub struct FolderEditor {
     name: Entity<TextInput>,
     icon_picker: bool,
     catalog: Vec<CatalogItem>,
-    /// Tài khoản Lotus → thêm loại "Convo" / "Mặc kệ".
-    lotus: bool,
+    /// Kênh chat → bộ loại hội thoại chọn được (Lotus: Convo / Mặc kệ; Telegram: Kênh / Bot…).
+    kind: AccountKind,
 }
 
 impl EventEmitter<AppEvent> for FolderEditor {}
@@ -330,7 +388,7 @@ impl FolderEditor {
         folder: Option<ChatFolder>,
         add_conv: Option<String>,
         catalog: Vec<CatalogItem>,
-        lotus: bool,
+        kind: AccountKind,
         cx: &mut Context<Self>,
     ) -> Self {
         let is_new = folder.is_none();
@@ -344,7 +402,7 @@ impl FolderEditor {
         let name = cx.new(|cx| TextInput::new("Tên thư mục (vd: Công việc)", cx));
         name.update(cx, |input, cx| input.set_text(folder.name.clone(), cx));
         cx.observe(&name, |_, _, cx| cx.notify()).detach();
-        FolderEditor { folder, is_new, name, icon_picker: false, catalog, lotus }
+        FolderEditor { folder, is_new, name, icon_picker: false, catalog, kind }
     }
 
     fn current(&self, cx: &App) -> ChatFolder {
@@ -355,7 +413,7 @@ impl FolderEditor {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let f = self.current(cx);
-        if !f.is_valid() {
+        if !f.is_valid() && !f.is_synced() {
             return;
         }
         cx.emit(FolderEdit::Save(f));
@@ -503,6 +561,8 @@ impl FolderEditor {
 impl Render for FolderEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = &self.folder;
+        // Đồng bộ từ Telegram → chỉ chọn icon / màu ở đây.
+        let synced = folder.is_synced();
         let accent = folder.color_rgb().unwrap_or(theme::BLURPLE);
         let section = |title: &'static str| div().flex().flex_col().gap(px(8.)).child(ui::caption(title));
 
@@ -543,7 +603,14 @@ impl Render for FolderEditor {
                         cx.notify();
                     })),
             )
-            .child(div().flex_1().flex().flex_col().gap(px(6.)).child(ui::caption("Tên thư mục")).child(ui::input_box(&self.name)));
+            .child(div().flex_1().flex().flex_col().gap(px(6.)).child(ui::caption("Tên thư mục")).map(|d| {
+                if synced {
+                    d.child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(folder.name.clone())))
+                        .child(Self::hint("Đồng bộ từ Telegram. Tên và hội thoại trong thư mục đổi trên app Telegram."))
+                } else {
+                    d.child(ui::input_box(&self.name))
+                }
+            }));
 
         let icon_grid = self.icon_picker.then(|| {
             let mut grid = div().flex().flex_wrap().gap(px(6.)).p(px(8.)).bg(rgb(theme::BG_RAIL)).rounded(px(8.));
@@ -573,8 +640,12 @@ impl Render for FolderEditor {
 
         // Hội thoại hiện trong thư mục.
         let mut type_chips = div().flex().flex_wrap().gap(px(6.));
-        let extra: &[(&str, &str)] = if self.lotus { LOTUS_TYPES } else { &[] };
-        for (ix, (key, label)) in INCLUDE_TYPES.iter().chain(extra).enumerate() {
+        let (base, extra): (&'static [(&str, &str)], &'static [(&str, &str)]) = match self.kind {
+            AccountKind::Zalo => (INCLUDE_TYPES, &[]),
+            AccountKind::Lotus => (INCLUDE_TYPES, LOTUS_TYPES),
+            AccountKind::Telegram => (TELEGRAM_TYPES, &[]),
+        };
+        for (ix, (key, label)) in base.iter().chain(extra).enumerate() {
             let on = folder.types.iter().any(|x| x == key);
             type_chips = type_chips.child(
                 Self::chip(("fe-type", ix), label, on).on_click(cx.listener(move |this, _, _, cx| this.toggle_type(key, false, cx))),
@@ -586,8 +657,9 @@ impl Render for FolderEditor {
             .child(self.conv_list(false, cx))
             .child(Self::hint("Chọn loại hội thoại và/hoặc từng hội thoại sẽ hiện trong thư mục này."));
 
+        let archived: &'static [(&str, &str)] = if self.kind == AccountKind::Telegram { &[("archived", "Lưu trữ")] } else { &[] };
         let mut ex_chips = div().flex().flex_wrap().gap(px(6.));
-        for (ix, (key, label)) in EXCLUDE_TYPES.iter().enumerate() {
+        for (ix, (key, label)) in EXCLUDE_TYPES.iter().chain(archived).enumerate() {
             let on = folder.exclude_types.iter().any(|x| x == key);
             ex_chips = ex_chips.child(
                 Self::chip(("fe-extype", ix), label, on).on_click(cx.listener(move |this, _, _, cx| this.toggle_type(key, true, cx))),
@@ -644,7 +716,7 @@ impl Render for FolderEditor {
         let color_section =
             section("Màu nhãn trong danh sách hội thoại").child(colors).child(Self::hint("Hội thoại thuộc thư mục sẽ có nhãn màu này."));
 
-        let valid = self.current(cx).is_valid();
+        let valid = synced || self.current(cx).is_valid();
         let footer = div()
             .flex()
             .flex_none()
@@ -653,7 +725,7 @@ impl Render for FolderEditor {
             .p(px(12.))
             .border_t_1()
             .border_color(rgb(theme::BORDER))
-            .when(!self.is_new, |d| {
+            .when(!self.is_new && !synced, |d| {
                 let (id, name) = (self.folder.id.clone(), self.folder.name.clone());
                 d.child(ui::danger_button("fe-delete", "Xoá thư mục").on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(FolderEdit::Delete { id: id.clone(), name: name.clone() });
@@ -688,8 +760,7 @@ impl Render for FolderEditor {
                     .p(px(16.))
                     .child(head)
                     .children(icon_grid)
-                    .child(included)
-                    .child(excluded)
+                    .when(!synced, |d| d.child(included).child(excluded))
                     .child(color_section)
                     .when(!valid, |d| {
                         d.child(
@@ -710,7 +781,7 @@ mod tests {
     use super::*;
 
     fn facts(id: &str) -> ConvFacts<'_> {
-        ConvFacts { id, group: false, oa: false, stranger: false, unread: false, muted: false, ignored: false, convo: false }
+        ConvFacts { id, group: false, oa: false, stranger: false, unread: false, muted: false, ignored: false, convo: false, channel: false, bot: false, archived: false }
     }
 
     #[test]
@@ -767,5 +838,38 @@ mod tests {
         assert!(!f.matches(&facts("u1")) && f.exclude.is_empty() && f.include.is_empty());
         let back = ChatFolder::from_json(&f.to_json()).unwrap();
         assert_eq!(back, f, "lưu / đọc lại settings giữ nguyên");
+    }
+
+    #[test]
+    fn telegram_synced_folders() {
+        let folder = |v: Value| ChatFolder::from_json(&v).unwrap();
+        let f = folder(json!({"id": "tg-5", "name": "Tin", "types": ["channels", "bots"], "excludeTypes": ["archived"], "include": ["7"], "color": 3}));
+        assert!(f.is_synced());
+        // Kênh phát tin không tính là "nhóm"; bot không tính là "bạn bè".
+        assert!(f.matches(&ConvFacts { group: true, channel: true, ..facts("-1001") }));
+        assert!(!f.matches(&ConvFacts { group: true, ..facts("-2") }));
+        assert!(f.matches(&ConvFacts { bot: true, ..facts("9") }));
+        assert!(!f.matches(&ConvFacts { group: true, channel: true, archived: true, ..facts("-1001") }), "loại trừ Lưu trữ");
+        assert!(f.matches(&facts("7")), "hội thoại chọn đích danh");
+        let groups = folder(json!({"id": "x", "name": "Nhóm", "types": ["groups", "contacts"]}));
+        assert!(!groups.matches(&ConvFacts { group: true, channel: true, ..facts("-1001") }));
+        assert!(!groups.matches(&ConvFacts { bot: true, ..facts("9") }));
+
+        // Ghép: thứ tự máy chủ trước, thư mục tự tạo giữ lại, thư mục đồng bộ đã xoá trên máy chủ bị bỏ,
+        // icon / màu người dùng chọn lại trên máy được giữ.
+        let local = vec![
+            folder(json!({"id": "tg-9", "name": "Cũ", "types": ["groups"]})),
+            folder(json!({"id": "default-groups", "name": "Nhóm", "types": ["groups"]})),
+            folder(json!({"id": "tg-5", "name": "Tên cũ", "icon": "star", "types": ["groups"], "color": 1, "customLook": true})),
+        ];
+        let remote = vec![folder(json!({"id": "tg-7", "name": "Mới", "types": ["bots"]})), f.clone()];
+        let merged = merge_synced(&local, remote);
+        let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["default-groups", "tg-7", "tg-5"]);
+        assert_eq!((merged[2].name.as_str(), merged[2].icon.as_str(), merged[2].color), ("Tin", "star", Some(1)));
+        // Chưa chọn lại icon / màu trên máy → theo Telegram.
+        let plain = vec![folder(json!({"id": "tg-5", "name": "Tin", "icon": "star", "types": ["groups"], "color": 1}))];
+        let merged = merge_synced(&plain, vec![f]);
+        assert_eq!((merged[0].icon.as_str(), merged[0].color), ("folder", Some(3)));
     }
 }

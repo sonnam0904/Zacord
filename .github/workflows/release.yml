@@ -151,6 +151,7 @@ jobs:
             . -> target
             zacord-gpui -> target
             crates/locord-server -> target
+            crates/telecord-server -> target
       - name: Thư viện hệ thống
         run: |
           sudo apt-get update
@@ -187,6 +188,7 @@ jobs:
   #           . -> target
   #           zacord-gpui -> target
   #           crates/locord-server -> target
+  #           crates/telecord-server -> target
   #     - name: Build .dmg (universal)
   #       run: ./zacord-gpui/packaging/build-dmg.sh
   #     - uses: actions/upload-artifact@v4
@@ -216,6 +218,7 @@ jobs:
             . -> target
             zacord-gpui -> target
             crates/locord-server -> target
+            crates/telecord-server -> target
       - name: Inno Setup
         run: |
           if [ ! -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then choco install innosetup -y --no-progress; fi

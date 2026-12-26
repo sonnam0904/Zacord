@@ -17,7 +17,7 @@ use crate::bridge::{AccountKind, ZcaClient};
 use crate::bridge::bankcard::{self, BANKS, HolderLookup, SavedAccount};
 use crate::theme;
 use crate::ui::text_input::{InputEvent, TextInput};
-use crate::ui::{self, AccountRef, AppEvent, emoji, icons, images, qr_view};
+use crate::ui::{self, AccountRef, AppEvent, emoji, icons, qr_view};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -27,7 +27,8 @@ enum Mode {
 
 pub struct WalletDialog {
     focus_handle: FocusHandle,
-    /// Mọi kênh chat đang đăng nhập: Ví gộp tài khoản ngân hàng của tất cả; gửi cho người ở kênh nào cũng được.
+    /// Mọi kênh chat đang đăng nhập — để gửi mã cho người ở kênh nào cũng được + tên hội thoại nguồn. Bản thân ví là ví
+    /// chung của máy, không cần đăng nhập.
     chats: Vec<AccountRef>,
     accounts: Vec<SavedAccount>,
     status: Option<SharedString>,
@@ -123,28 +124,15 @@ impl WalletDialog {
         cx.notify();
     }
 
-    /// Nơi lưu tài khoản tự tạo: kho Ví QR của Zalo (zca-server); không có Zalo → kênh đầu tiên.
-    fn store_client(&self) -> ZcaClient {
-        self.client_for(AccountKind::Zalo).unwrap_or_else(|| self.chats[0].client.clone())
-    }
-
-    fn client_for(&self, kind: AccountKind) -> Option<ZcaClient> {
-        self.chats.iter().find(|c| c.kind == kind).map(|c| c.client.clone())
-    }
-
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let clients: Vec<ZcaClient> = self.chats.iter().map(|c| c.client.clone()).collect();
         ui::api(
             cx,
             move || -> crate::bridge::ApiResult<Vec<SavedAccount>> {
-                // Gộp mọi kênh, bỏ trùng (cùng ngân hàng + số TK). Kênh chưa có Ví (máy chủ trả rỗng) không lỗi.
+                // Cùng một mã lưu từ nhiều hội thoại → hiện một dòng (khác số tiền / nội dung là mã khác).
                 let mut all: Vec<SavedAccount> = Vec::new();
-                for c in &clients {
-                    for mut a in c.bank_accounts(None)? {
-                        if all.iter().any(|x| x.bin == a.bin && x.account == a.account) {
-                            continue;
-                        }
-                        a.kind = c.kind();
+                for a in ZcaClient::wallet().wallet_accounts(None)? {
+                    let same = |x: &SavedAccount| x.bin == a.bin && x.account == a.account && x.amount == a.amount && x.purpose == a.purpose;
+                    if !all.iter().any(same) {
                         all.push(a);
                     }
                 }
@@ -184,7 +172,11 @@ impl WalletDialog {
     fn send_to_flow(&mut self, a: SavedAccount, cx: &mut Context<Self>) {
         use crate::bridge::ThreadType;
         use crate::ui::message_dialogs::{PickItem, PickListDialog, PickResult};
-        let loaders: Vec<ZcaClient> = self.chats.iter().map(|c| c.client.clone()).collect();
+        let loaders: Vec<ZcaClient> = self.chats.iter().map(|c| c.client.clone()).filter(ZcaClient::is_signed_in).collect();
+        if loaders.is_empty() {
+            self.flash("Hãy đăng nhập Zalo, Lotus Chat hoặc Telegram để gửi mã cho người khác.".into(), cx);
+            return;
+        }
         let multi = loaders.len() > 1;
         let dialog = cx.new(|cx| {
             PickListDialog::new(
@@ -260,9 +252,11 @@ impl WalletDialog {
     }
 
     fn delete(&mut self, id: i64, cx: &mut Context<Self>) {
-        let kind = self.accounts.iter().find(|a| a.id == id).map_or(AccountKind::Zalo, |a| a.kind);
-        let Some(client) = self.client_for(kind) else { return };
-        ui::api(cx, move || client.delete_bank_account(id), |this, _, cx| {
+        ui::api(cx, move || ZcaClient::wallet().wallet_delete(id), |this, result, cx| {
+            if let Err(e) = result {
+                this.flash(format!("Không xoá được: {}", e.message), cx);
+                return;
+            }
             this.selected = None;
             this.reload(cx);
             cx.emit(AppEvent::WalletChanged);
@@ -312,15 +306,14 @@ impl WalletDialog {
         bankcard::clear_failed_lookups();
         self.notice = Some("Đang tra cứu tên chủ tài khoản…".into());
         cx.notify();
-        let Some(client) = self.client_for(a.kind) else { return };
         ui::api(
             cx,
             move || {
                 let found = bankcard::lookup_holder(&a.bin, &a.account);
                 if let HolderLookup::Found(name) = &found {
                     if *name != a.holder {
-                        let _ = client.save_bank_account(json!({
-                            "convId": a.conv_id, "bin": a.bin, "bankName": a.bank_name, "account": a.account,
+                        let _ = ZcaClient::wallet().wallet_save(json!({
+                            "kind": a.kind.slug(), "convId": a.conv_id, "bin": a.bin, "bankName": a.bank_name, "account": a.account,
                             "holder": name, "amount": a.amount, "purpose": a.purpose, "vietqr": a.vietqr,
                             "logo": a.logo, "label": a.label, "msgId": a.msg_id, "cliMsgId": a.cli_msg_id,
                         }));
@@ -355,8 +348,7 @@ impl WalletDialog {
             "amount": amount, "purpose": bankcard::ascii_purpose(&purpose),
             "vietqr": bankcard::napas_qr(&bin, &acc, &amount, &purpose), "label": "Tự tạo",
         });
-        let client = self.store_client();
-        ui::api(cx, move || client.save_bank_account(body), |this, result, cx| match result {
+        ui::api(cx, move || ZcaClient::wallet().wallet_save(body), |this, result, cx| match result {
             Ok(v) => {
                 this.selected = v.get("id").and_then(|x| x.as_i64());
                 this.mode = Mode::View;
@@ -507,7 +499,7 @@ impl WalletDialog {
             .flatten();
         let jump = source.as_ref().map(|(title, _, ty)| {
             AppEvent::JumpToMessage(json!({
-                "account": if a.kind == AccountKind::Lotus { "lotus" } else { "zalo" },
+                "account": a.kind.slug(),
                 "convId": a.conv_id,
                 "type": if *ty == crate::bridge::ThreadType::Group { "group" } else { "user" },
                 "name": title, "msgId": a.msg_id, "cliMsgId": a.cli_msg_id,
@@ -708,7 +700,8 @@ impl WalletDialog {
                     .cursor_pointer()
                     .when(on, |d| d.bg(rgb(theme::BLURPLE)))
                     .when(!on, |d| d.hover(|s| s.bg(rgb(theme::BG_HOVER))))
-                    .child(div().w(px(110.)).flex_none().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BRIGHT)).child(short))
+                    .child(ui::bank_logo::bank_logo(bin, "", short, 22.0, cx))
+                    .child(div().w(px(100.)).flex_none().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BRIGHT)).child(short))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(rgb(if on { theme::WHITE } else { theme::TEXT_MUTED })).child(full))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.bank_bin = bin.to_string();
@@ -820,33 +813,8 @@ impl WalletDialog {
     }
 }
 
-/// Ô logo ngân hàng: ảnh logo (thẻ Zalo có) hoặc chữ viết tắt trên nền màu theo BIN.
 fn bank_badge(a: &SavedAccount, size: f32, cx: &mut App) -> AnyElement {
-    if !a.logo.is_empty() {
-        return div()
-            .size(px(size))
-            .flex_none()
-            .rounded(px(8.))
-            .bg(rgb(theme::WHITE))
-            .p(px(3.))
-            .child(images::cover(&a.logo, size - 6.0, size - 6.0, 4.0, cx))
-            .into_any_element();
-    }
-    let label = a.bank_label();
-    let initials: String = label.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase();
-    div()
-        .size(px(size))
-        .flex_none()
-        .rounded(px(8.))
-        .bg(theme::avatar_color(&a.bin))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(size * 0.36))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(theme::WHITE))
-        .child(SharedString::from(if initials.is_empty() { "₫".to_string() } else { initials }))
-        .into_any_element()
+    ui::bank_logo::bank_logo(&a.bin, &a.logo, &a.bank_label(), size, cx)
 }
 
 impl Render for WalletDialog {

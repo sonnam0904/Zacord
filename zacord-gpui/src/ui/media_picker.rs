@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // MediaPicker — bảng chọn kiểu Discord nổi phía trên ô nhập, 3 tab:
-//   Ảnh động  kho GIF của Zalo (thịnh hành / chủ đề / tìm kiếm)      → PickerEvent::Gif
+//   Ảnh động  kho GIF của kênh (thịnh hành / chủ đề / tìm kiếm)      → PickerEvent::Gif
 //   Sticker   kho sticker Zalo (thường dùng / theo bộ / tìm kiếm)     → PickerEvent::Sticker
 //   Emoji     toàn bộ emoji Unicode theo nhóm + tìm theo tên (tiếng Anh) → PickerEvent::Emoji
 // MessageView sở hữu entity này, vẽ nó trong khu chat và xử lý các sự kiện (chèn emoji / gửi).
@@ -574,7 +574,7 @@ impl MediaPicker {
         self.gif_keyword = keyword.clone();
         // Đã tìm từ khoá này trong phiên → hiện ngay.
         if !keyword.is_empty() {
-            if let Some(cached) = ZcaClient::cached_gifs(&keyword) {
+            if let Some(cached) = self.client.cached_gifs(&keyword) {
                 self.loading = false;
                 self.gif_more = false;
                 self.gifs = cached;
@@ -712,7 +712,7 @@ impl MediaPicker {
             );
         }
         let note: Option<SharedString> = if self.loading && self.gif_slow {
-            Some("Máy chủ Zalo đang phản hồi chậm, vẫn đang tìm… (có thể mất tới ~30 giây)".into())
+            Some("Máy chủ đang phản hồi chậm, vẫn đang tìm… (có thể mất tới ~30 giây)".into())
         } else if self.loading {
             Some("Đang tải…".into())
         } else if let Some(err) = &self.gif_error {
