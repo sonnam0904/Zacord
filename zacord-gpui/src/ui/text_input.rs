@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// TextInput — ô nhập MỘT DÒNG dùng chung (thay QLineEdit / MessageInput của bản Qt).
+// TextInput — ô nhập dùng chung (thay QLineEdit / MessageInput của bản Qt). Mặc định MỘT DÒNG (text dài thì trượt ngang);
+// `with_newline()` = ô soạn tin nhiều dòng: Shift+Enter xuống dòng, dòng dài tự gập, ô cao dần tới MAX_ROWS dòng rồi cuộn.
 //
 // Hỗ trợ IME (fcitx5/ibus: pre-edit gạch chân) qua `EntityInputHandler`, chọn bằng chuột/bàn phím,
 // clipboard, trượt ngang khi text dài, placeholder, và tô "chip" cho các token (vd "@Tên" mention).
@@ -19,7 +20,7 @@ use std::ops::Range;
 use gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString,
     Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
     rgb, size,
 };
@@ -53,10 +54,16 @@ actions!(
         NavDown,
         NavTab,
         NavEscape,
+        SelectUp,
+        SelectDown,
+        DocStart,
+        DocEnd,
     ]
 );
 
 const CONTEXT: &str = "TextInput";
+/// Ô nhiều dòng cao tối đa chừng này dòng, dài hơn thì cuộn bên trong.
+const MAX_ROWS: usize = 8;
 
 /// Đăng ký phím tắt cho mọi TextInput (gọi một lần lúc khởi động app).
 pub fn bind_keys(cx: &mut App) {
@@ -85,6 +92,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-enter", Newline, c),
         KeyBinding::new("up", NavUp, c),
         KeyBinding::new("down", NavDown, c),
+        KeyBinding::new("shift-up", SelectUp, c),
+        KeyBinding::new("shift-down", SelectDown, c),
+        KeyBinding::new("ctrl-home", DocStart, c),
+        KeyBinding::new("ctrl-end", DocEnd, c),
         KeyBinding::new("tab", NavTab, c),
         KeyBinding::new("escape", NavEscape, c),
     ]);
@@ -108,6 +119,46 @@ pub enum InputEvent {
     PastedFiles(Vec<std::path::PathBuf>),
 }
 
+/// Một dòng đang hiển thị: đoạn byte của nội dung (không gồm ký tự xuống dòng) + chữ đã dựng.
+struct Row {
+    range: Range<usize>,
+    line: ShapedLine,
+}
+
+impl Row {
+    /// Hoành độ của vị trí `offset` (byte trong nội dung) trên dòng này.
+    fn x(&self, offset: usize) -> Pixels {
+        self.line.x_for_index(offset.clamp(self.range.start, self.range.end) - self.range.start)
+    }
+}
+
+/// Dòng chứa `offset`. Đúng chỗ gập dòng thì thuộc dòng sau.
+fn row_at(starts: impl Iterator<Item = usize>, offset: usize) -> usize {
+    starts.take_while(|start| *start <= offset).count().saturating_sub(1)
+}
+
+/// Gập một dòng `text` theo bề ngang `width`: các vị trí byte bắt đầu dòng mới. Ưu tiên gập sau khoảng trắng; từ dài hơn cả
+/// dòng (link…) thì cắt giữa từ. `x(i)` = hoành độ của byte `i`.
+fn wrap_points(text: &str, width: f32, x: impl Fn(usize) -> f32) -> Vec<usize> {
+    let mut out = Vec::new();
+    let (mut start, mut last_space) = (0, None);
+    for (ix, g) in text.grapheme_indices(true) {
+        let end = ix + g.len();
+        let blank = g.chars().all(char::is_whitespace);
+        // Khoảng trắng ở cuối dòng được phép thò ra ngoài, không kéo theo việc gập.
+        if !blank && ix > start && x(end) - x(start) > width {
+            let at = last_space.filter(|s| *s > start).unwrap_or(ix);
+            out.push(at);
+            start = at;
+            last_space = None;
+        }
+        if blank {
+            last_space = Some(end);
+        }
+    }
+    out
+}
+
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -115,10 +166,16 @@ pub struct TextInput {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
-    last_layout: Option<ShapedLine>,
+    rows: Vec<Row>,
+    row_h: Pixels,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     scroll_x: Pixels,
+    /// Ô nhiều dòng: phần đã cuộn xuống; `follow_cursor` = kéo khung theo con trỏ (tắt khi người dùng lăn chuột).
+    scroll_y: Pixels,
+    follow_cursor: bool,
+    /// Cột đang nhắm khi đi lên / xuống liên tiếp qua các dòng dài ngắn khác nhau.
+    goal_x: Option<Pixels>,
     disabled: bool,
     intercept_nav: bool,
     allow_newline: bool,
@@ -142,10 +199,14 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
-            last_layout: None,
+            rows: Vec::new(),
+            row_h: px(20.),
             last_bounds: None,
             is_selecting: false,
             scroll_x: px(0.),
+            scroll_y: px(0.),
+            follow_cursor: true,
+            goal_x: None,
             disabled: false,
             intercept_nav: false,
             allow_newline: false,
@@ -161,13 +222,13 @@ impl TextInput {
         self
     }
 
-    /// Cho phép Shift+Enter chèn xuống dòng (ô chat). Hiển thị vẫn một dòng.
     /// Ô mật khẩu: hiện "*" thay cho chữ và chặn copy / cắt (mật khẩu không lọt vào Clipboard Manager).
     pub fn masked(mut self) -> Self {
         self.masked = true;
         self
     }
 
+    /// Ô soạn tin nhiều dòng: Shift+Enter xuống dòng, dòng dài tự gập.
     pub fn with_newline(mut self) -> Self {
         self.allow_newline = true;
         self
@@ -208,6 +269,8 @@ impl TextInput {
         self.selection_reversed = false;
         self.marked_range = None;
         self.scroll_x = px(0.);
+        self.goal_x = None;
+        self.follow_cursor = true;
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -225,6 +288,8 @@ impl TextInput {
         self.selected_range = cursor..cursor;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.goal_x = None;
+        self.follow_cursor = true;
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -317,19 +382,89 @@ impl TextInput {
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
+        self.move_to(self.row_edges().start, cx);
     }
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), cx);
+        self.move_to(self.row_edges().end, cx);
     }
 
     fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(0, cx);
+        self.select_to(self.row_edges().start, cx);
     }
 
     fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.content.len(), cx);
+        self.select_to(self.row_edges().end, cx);
+    }
+
+    fn doc_start(&mut self, _: &DocStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(0, cx);
+    }
+
+    fn doc_end(&mut self, _: &DocEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.content.len(), cx);
+    }
+
+    // ---- nhiều dòng --------------------------------------------------------------------
+
+    fn cursor_row(&self) -> usize {
+        row_at(self.rows.iter().map(|r| r.range.start), self.cursor_offset())
+    }
+
+    /// Đầu / cuối của dòng đang có con trỏ (ô một dòng = cả nội dung).
+    fn row_edges(&self) -> Range<usize> {
+        let len = self.content.len();
+        let ix = self.cursor_row();
+        let Some(row) = self.rows.get(ix).filter(|r| self.allow_newline && r.range.end <= len) else { return 0..len };
+        // Dòng tự gập: cuối dòng trùng đầu dòng sau → dừng trước ký tự cuối (khoảng trắng) để con trỏ ở lại dòng này.
+        let folded = self.rows.get(ix + 1).is_some_and(|next| next.range.start == row.range.end);
+        // `rows` là của khung hình trước → chữ vừa gõ có thể đã đổi: luôn đưa về ranh giới ký tự.
+        let end = self.clamp_boundary(row.range.end);
+        self.clamp_boundary(row.range.start)..if folded { self.previous_boundary(end) } else { end }
+    }
+
+    /// Vị trí khi đi lên / xuống một dòng. None = đang ở dòng đầu / cuối.
+    fn vertical_target(&mut self, down: bool) -> Option<usize> {
+        if !self.allow_newline {
+            return None;
+        }
+        let (ix, cursor) = (self.cursor_row(), self.cursor_offset());
+        let x = self.goal_x.unwrap_or_else(|| self.rows.get(ix).map_or(px(0.), |r| r.x(cursor)));
+        let row = self.rows.get(if down { ix + 1 } else { ix.checked_sub(1)? })?;
+        let folded = self.rows.iter().any(|next| next.range.start == row.range.end && next.range.start > row.range.start);
+        let mut to = self.clamp_boundary(row.range.start + row.line.closest_index_for_x(x));
+        if folded && to == row.range.end {
+            to = self.previous_boundary(to);
+        }
+        self.goal_x = Some(x);
+        Some(to)
+    }
+
+    fn select_vertical(&mut self, down: bool, cx: &mut Context<Self>) {
+        let to = self.vertical_target(down);
+        let goal = self.goal_x;
+        self.select_to(to.unwrap_or(if down { self.content.len() } else { 0 }), cx);
+        self.goal_x = goal.filter(|_| to.is_some());
+    }
+
+    fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_vertical(false, cx);
+    }
+
+    fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_vertical(true, cx);
+    }
+
+    fn on_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(bounds) = self.last_bounds else { return };
+        let max = (self.row_h * self.rows.len() as f32 - bounds.size.height).max(px(0.));
+        if !self.allow_newline || max <= px(0.) {
+            return;
+        }
+        self.scroll_y = (self.scroll_y - event.delta.pixel_delta(self.row_h).y).clamp(px(0.), max);
+        self.follow_cursor = false;
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -422,12 +557,25 @@ impl TextInput {
         }
     }
 
+    /// Ô nhiều dòng (popup gợi ý không mở): lên / xuống một dòng; ở dòng đầu / cuối thì như phím thường.
+    fn nav_vertical(&mut self, down: bool, cx: &mut Context<Self>) {
+        let to = if self.intercept_nav { None } else { self.vertical_target(down) };
+        match to {
+            Some(to) => {
+                let goal = self.goal_x;
+                self.move_to(to, cx);
+                self.goal_x = goal;
+            }
+            None => self.nav(if down { NavKey::Down } else { NavKey::Up }, cx),
+        }
+    }
+
     fn nav_up(&mut self, _: &NavUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav(NavKey::Up, cx);
+        self.nav_vertical(false, cx);
     }
 
     fn nav_down(&mut self, _: &NavDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav(NavKey::Down, cx);
+        self.nav_vertical(true, cx);
     }
 
     fn nav_tab(&mut self, _: &NavTab, _: &mut Window, cx: &mut Context<Self>) {
@@ -469,17 +617,20 @@ impl TextInput {
         let changed = self.selected_range != (offset..offset);
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.goal_x = None;
+        self.follow_cursor = true;
         if changed {
             cx.emit(InputEvent::CursorMoved);
         }
         cx.notify()
     }
 
-    /// Vị trí con trỏ chữ trong cửa sổ (đáy dòng) + chiều cao ô — popup Clipboard mở ngay dưới chỗ đang gõ.
+    /// Vị trí con trỏ chữ trong cửa sổ (đáy dòng) + chiều cao dòng — popup Clipboard mở ngay dưới chỗ đang gõ.
     pub fn caret_point(&self) -> Option<(Point<Pixels>, Pixels)> {
-        let (bounds, line) = (self.last_bounds.as_ref()?, self.last_layout.as_ref()?);
-        let x = bounds.left() + line.x_for_index(self.cursor_offset()) - self.scroll_x;
-        Some((point(x.min(bounds.right()), bounds.bottom()), bounds.size.height))
+        let (bounds, ix) = (self.last_bounds.as_ref()?, self.cursor_row());
+        let x = bounds.left() + self.rows.get(ix)?.x(self.cursor_offset()) - self.scroll_x;
+        let bottom = bounds.top() + self.row_h * (ix + 1) as f32 - self.scroll_y;
+        Some((point(x.min(bounds.right()), bottom.min(bounds.bottom())), self.row_h))
     }
 
     fn cursor_offset(&self) -> usize {
@@ -490,20 +641,19 @@ impl TextInput {
         if self.content.is_empty() {
             return 0;
         }
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref()) else {
-            return 0;
-        };
-        if position.y < bounds.top() {
+        let Some(bounds) = self.last_bounds.as_ref() else { return 0 };
+        let y = position.y - bounds.top() + self.scroll_y;
+        if y < px(0.) {
             return 0;
         }
-        if position.y > bounds.bottom() {
-            return self.content.len();
-        }
+        let Some(row) = self.rows.get((y / self.row_h) as usize) else { return self.content.len() };
         // Ô mật khẩu hiện một "*" mỗi byte → vị trí có thể rơi giữa một ký tự nhiều byte.
-        self.clamp_boundary(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
+        self.clamp_boundary(row.range.start + row.line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.goal_x = None;
+        self.follow_cursor = true;
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -650,6 +800,8 @@ impl EntityInputHandler for TextInput {
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
         self.marked_range.take();
+        self.goal_x = None;
+        self.follow_cursor = true;
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -683,6 +835,8 @@ impl EntityInputHandler for TextInput {
             .map(|new_range| new_range.start + range.start..new_range.end + range.end)
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
+        self.goal_x = None;
+        self.follow_cursor = true;
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -694,12 +848,11 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let last_layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
-        Some(Bounds::from_corners(
-            point(bounds.left() + last_layout.x_for_index(range.start) - self.scroll_x, bounds.top()),
-            point(bounds.left() + last_layout.x_for_index(range.end) - self.scroll_x, bounds.bottom()),
-        ))
+        let ix = row_at(self.rows.iter().map(|r| r.range.start), range.start);
+        let row = self.rows.get(ix)?;
+        let (left, top) = (bounds.left() - self.scroll_x, bounds.top() + self.row_h * ix as f32 - self.scroll_y);
+        Some(Bounds::from_corners(point(left + row.x(range.start), top), point(left + row.x(range.end), top + self.row_h)))
     }
 
     fn character_index_for_point(
@@ -709,9 +862,9 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
-        let last_layout = self.last_layout.as_ref()?;
-        let utf8_index = last_layout.index_for_x(line_point.x + self.scroll_x)?;
-        Some(self.offset_to_utf16(utf8_index))
+        let row = self.rows.get(((line_point.y + self.scroll_y) / self.row_h) as usize)?;
+        let utf8_index = row.line.index_for_x(line_point.x + self.scroll_x)?;
+        Some(self.offset_to_utf16(row.range.start + utf8_index))
     }
 }
 
@@ -720,14 +873,115 @@ struct TextElement {
 }
 
 struct PrepaintState {
-    line: Option<ShapedLine>,
+    rows: Vec<Row>,
     cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
     chips: Vec<PaintQuad>,
-    scroll_x: Pixels,
-    /// Emoji vẽ bằng ảnh Twemoji đè lên glyph font (đã làm trong suốt): (x0, x1, ảnh) theo toạ độ dòng.
-    emojis: Vec<(Pixels, Pixels, std::sync::Arc<gpui::Image>)>,
+    scroll: Point<Pixels>,
+    /// Emoji vẽ bằng ảnh Twemoji đè lên glyph font (đã làm trong suốt): (x0, x1, y dòng, ảnh) theo toạ độ nội dung.
+    emojis: Vec<(Pixels, Pixels, Pixels, std::sync::Arc<gpui::Image>)>,
     font_size: Pixels,
+}
+
+/// Dựng chữ của ô thành các dòng hiển thị. `wrap` = bề ngang để gập (None = một dòng duy nhất).
+fn build_rows(input: &TextInput, wrap: Option<Pixels>, window: &Window) -> Vec<Row> {
+    let content = input.content.clone();
+    let style = window.text_style();
+    let is_placeholder = content.is_empty();
+    let display_text: SharedString = if is_placeholder {
+        input.placeholder.clone()
+    } else if input.masked {
+        // Mỗi byte một "*" → offset byte của nội dung khớp vị trí hiển thị (con trỏ / vùng chọn đúng chỗ).
+        "*".repeat(content.len()).into()
+    } else if wrap.is_none() && content.contains('\n') {
+        // Ô một dòng: cùng độ dài byte nên offset không lệch.
+        content.replace('\n', " ").into()
+    } else {
+        content
+    };
+    let text_color: Hsla = if is_placeholder { rgb(theme::TEXT_DIM).into() } else { style.color };
+    let base = TextRun {
+        len: display_text.len(),
+        font: style.font(),
+        color: text_color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    // Cắt run theo các mốc: vùng pre-edit (gạch chân) + chip (đổi màu chữ) + emoji (trong suốt).
+    let mut runs: Vec<(Range<usize>, TextRun)> = Vec::new();
+    if is_placeholder {
+        runs.push((0..display_text.len(), base));
+    } else {
+        let chip_ranges = input.chip_ranges();
+        let emoji_list = if input.masked { Vec::new() } else { super::emoji::emoji_ranges(&display_text) };
+        let marked = input.marked_range.clone();
+        let mut cuts: Vec<usize> = vec![0, display_text.len()];
+        for (r, _) in &emoji_list {
+            cuts.extend([r.start, r.end]);
+        }
+        if let Some(m) = &marked {
+            cuts.extend([m.start, m.end]);
+        }
+        for r in &chip_ranges {
+            cuts.extend([r.start, r.end]);
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for pair in cuts.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            let in_marked = marked.as_ref().is_some_and(|m| m.start <= start && end <= m.end);
+            let in_chip = chip_ranges.iter().any(|r| r.start <= start && end <= r.end);
+            let in_emoji = emoji_list.iter().any(|(r, _)| r.start <= start && end <= r.end);
+            let run = TextRun {
+                color: if in_emoji {
+                    gpui::transparent_black()
+                } else if in_chip {
+                    rgb(theme::MENTION_FG).into()
+                } else {
+                    base.color
+                },
+                underline: in_marked.then(|| UnderlineStyle { color: Some(base.color), thickness: px(1.0), wavy: false }),
+                ..base.clone()
+            };
+            runs.push((start..end, run));
+        }
+    }
+
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let shape = |range: Range<usize>| {
+        let part: Vec<TextRun> = runs
+            .iter()
+            .filter_map(|(r, run)| {
+                let len = r.end.min(range.end).saturating_sub(r.start.max(range.start));
+                (len > 0).then(|| TextRun { len, ..run.clone() })
+            })
+            .collect();
+        window.text_system().shape_line(display_text[range].to_string().into(), font_size, &part, None)
+    };
+    let Some(width) = wrap.filter(|_| !is_placeholder) else {
+        return vec![Row { range: 0..display_text.len(), line: shape(0..display_text.len()) }];
+    };
+    let mut rows = Vec::new();
+    let mut from = 0;
+    for text in display_text.split('\n') {
+        let to = from + text.len();
+        let whole = shape(from..to);
+        // Chừa chỗ cho con trỏ ở cuối dòng.
+        let limit = f32::from(width) - 2.0;
+        let points = if f32::from(whole.width) <= limit { Vec::new() } else { wrap_points(text, limit, |i| f32::from(whole.x_for_index(i))) };
+        if points.is_empty() {
+            rows.push(Row { range: from..to, line: whole });
+        } else {
+            let mut start = from;
+            for end in points.into_iter().map(|p| from + p).chain([to]) {
+                rows.push(Row { range: start..end, line: shape(start..end) });
+                start = end;
+            }
+        }
+        from = to + 1;
+    }
+    rows
 }
 
 impl IntoElement for TextElement {
@@ -759,8 +1013,32 @@ impl Element for TextElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
-        (window.request_layout(style, [], cx), ())
+        let line_h = window.line_height();
+        if !self.input.read(cx).allow_newline {
+            style.size.height = line_h.into();
+            return (window.request_layout(style, [], cx), ());
+        }
+        // Ô nhiều dòng: cao theo số dòng sau khi gập ở bề ngang được cấp. Cỡ chữ lấy lúc này vì lúc đo không còn ngữ cảnh.
+        let (input, text_style) = (self.input.clone(), window.text_style());
+        let layout = window.request_measured_layout(style, move |known, available, window, cx| {
+            let width = known.width.unwrap_or(match available.width {
+                gpui::AvailableSpace::Definite(w) => w,
+                _ => px(0.),
+            });
+            let rows = if width <= px(0.) {
+                1
+            } else {
+                let refinement = gpui::TextStyleRefinement {
+                    font_family: Some(text_style.font_family.clone()),
+                    font_size: Some(text_style.font_size),
+                    font_weight: Some(text_style.font_weight),
+                    ..Default::default()
+                };
+                window.with_text_style(Some(refinement), |window| build_rows(input.read(cx), Some(width), window).len())
+            };
+            size(width, line_h * rows.clamp(1, MAX_ROWS) as f32)
+        });
+        (layout, ())
     }
 
     fn prepaint(
@@ -773,147 +1051,78 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let content = input.content.clone();
+        let multi = input.allow_newline;
+        let is_placeholder = input.content.is_empty();
+        let rows = build_rows(input, multi.then_some(bounds.size.width), window);
         let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
-        let style = window.text_style();
-        let chip_ranges = input.chip_ranges();
-        let mut scroll_x = input.scroll_x;
+        let cursor = if is_placeholder { 0 } else { input.cursor_offset() };
+        let line_h = window.line_height();
+        let mut scroll = point(input.scroll_x, input.scroll_y);
 
-        let is_placeholder = content.is_empty();
-        // Xuống dòng (Shift+Enter) hiển thị thành dấu cách — cùng độ dài byte nên offset không lệch.
-        let display_text: SharedString = if is_placeholder {
-            input.placeholder.clone()
-        } else if input.masked {
-            // Mỗi byte một "*" → offset byte của nội dung khớp vị trí hiển thị (con trỏ / vùng chọn đúng chỗ).
-            "*".repeat(content.len()).into()
-        } else if content.contains('\n') {
-            content.replace('\n', " ").into()
-        } else {
-            content
-        };
-        let text_color: Hsla = if is_placeholder { rgb(theme::TEXT_DIM).into() } else { style.color };
-        let emoji_list = if is_placeholder || input.masked { Vec::new() } else { super::emoji::emoji_ranges(&display_text) };
-
-        let base = TextRun {
-            len: display_text.len(),
-            font: style.font(),
-            color: text_color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        // Cắt run theo các mốc: vùng pre-edit (gạch chân) + chip (đổi màu chữ).
-        let mut runs: Vec<TextRun> = Vec::new();
+        let cursor_row = row_at(rows.iter().map(|r| r.range.start), cursor);
+        let cursor_x = rows[cursor_row].x(cursor);
         if is_placeholder {
-            runs.push(base);
+            scroll = point(px(0.), px(0.));
+        } else if multi {
+            // Cuộn dọc để dòng có con trỏ luôn trong khung (trừ khi người dùng vừa lăn chuột đi chỗ khác).
+            scroll.x = px(0.);
+            let (top, height) = (line_h * cursor_row as f32, bounds.size.height);
+            if input.follow_cursor {
+                scroll.y = scroll.y.max(top + line_h - height).min(top);
+            }
+            scroll.y = scroll.y.min((line_h * rows.len() as f32 - height).max(px(0.))).max(px(0.));
         } else {
-            let marked = input.marked_range.clone();
-            let mut cuts: Vec<usize> = vec![0, display_text.len()];
-            for (r, _) in &emoji_list {
-                cuts.extend([r.start, r.end]);
-            }
-            if let Some(m) = &marked {
-                cuts.extend([m.start, m.end]);
-            }
-            for r in &chip_ranges {
-                cuts.extend([r.start, r.end]);
-            }
-            cuts.sort_unstable();
-            cuts.dedup();
-            for pair in cuts.windows(2) {
-                let (start, end) = (pair[0], pair[1]);
-                if end <= start {
-                    continue;
-                }
-                let in_marked = marked.as_ref().is_some_and(|m| m.start <= start && end <= m.end);
-                let in_chip = chip_ranges.iter().any(|r| r.start <= start && end <= r.end);
-                let in_emoji = emoji_list.iter().any(|(r, _)| r.start <= start && end <= r.end);
-                runs.push(TextRun {
-                    len: end - start,
-                    color: if in_emoji {
-                        gpui::transparent_black()
-                    } else if in_chip {
-                        rgb(theme::MENTION_FG).into()
-                    } else {
-                        base.color
-                    },
-                    underline: in_marked.then(|| UnderlineStyle {
-                        color: Some(base.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    }),
-                    ..base.clone()
-                });
-            }
-            if runs.is_empty() {
-                runs.push(base);
-            }
+            // Trượt ngang để con trỏ luôn trong khung nhìn.
+            let width = bounds.size.width;
+            scroll.x = scroll.x.max(cursor_x - width + px(2.)).min(cursor_x);
+            scroll.x = scroll.x.min((rows[0].line.width - width + px(2.)).max(px(0.))).max(px(0.));
         }
-
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window.text_system().shape_line(display_text, font_size, &runs, None);
-
-        // Trượt ngang để con trỏ luôn trong khung nhìn.
-        let cursor_pos = if is_placeholder { px(0.) } else { line.x_for_index(cursor) };
-        let width = bounds.size.width;
-        if is_placeholder {
-            scroll_x = px(0.);
-        } else {
-            if cursor_pos - scroll_x > width - px(2.) {
-                scroll_x = cursor_pos - width + px(2.);
-            }
-            if cursor_pos - scroll_x < px(0.) {
-                scroll_x = cursor_pos;
-            }
-            let max_scroll = (line.width - width + px(2.)).max(px(0.));
-            scroll_x = scroll_x.min(max_scroll).max(px(0.));
-        }
-        let left = bounds.left() - scroll_x;
-
-        let chips = if is_placeholder {
-            Vec::new()
-        } else {
-            chip_ranges
-                .iter()
-                .map(|r| {
-                    fill(
-                        Bounds::from_corners(
-                            point(left + line.x_for_index(r.start), bounds.top() + px(1.)),
-                            point(left + line.x_for_index(r.end), bounds.bottom() - px(1.)),
-                        ),
-                        rgb(theme::MENTION_BG),
-                    )
-                    .corner_radii(px(3.))
+        let origin = bounds.origin - scroll;
+        // Phần của `range` nằm trên từng dòng → (x đầu, x cuối, y dòng, có gồm dấu xuống dòng ở cuối dòng không).
+        let pieces = |range: &Range<usize>| -> Vec<(Pixels, Pixels, Pixels, bool)> {
+            rows.iter()
+                .enumerate()
+                .filter(|(_, r)| range.start <= r.range.end && range.end > r.range.start)
+                .map(|(ix, r)| {
+                    let newline = range.end > r.range.end && rows.get(ix + 1).is_some_and(|next| next.range.start > r.range.end);
+                    (r.x(range.start), r.x(range.end), line_h * ix as f32, newline)
                 })
                 .collect()
         };
 
-        let (selection, cursor) = if selected_range.is_empty() {
-            (
-                None,
-                Some(fill(
-                    Bounds::new(point(left + cursor_pos, bounds.top()), size(px(1.5), bounds.bottom() - bounds.top())),
-                    rgb(theme::TEXT),
-                )),
-            )
+        let mut chips = Vec::new();
+        let mut emojis = Vec::new();
+        if !is_placeholder {
+            for r in input.chip_ranges() {
+                for (x0, x1, y, _) in pieces(&r).into_iter().filter(|p| p.1 > p.0) {
+                    let quad = Bounds::from_corners(origin + point(x0, y + px(1.)), origin + point(x1, y + line_h - px(1.)));
+                    chips.push(fill(quad, rgb(theme::MENTION_BG)).corner_radii(px(3.)));
+                }
+            }
+            if !input.masked {
+                for (r, image) in super::emoji::emoji_ranges(&input.content) {
+                    if let Some((x0, x1, y, _)) = pieces(&r).into_iter().find(|p| p.1 > p.0) {
+                        emojis.push((x0, x1, y, image));
+                    }
+                }
+            }
+        }
+        let (mut selection, mut caret) = (Vec::new(), None);
+        if selected_range.is_empty() {
+            let at = origin + point(cursor_x, line_h * cursor_row as f32);
+            caret = Some(fill(Bounds::new(at, size(px(1.5), line_h)), rgb(theme::TEXT)));
         } else {
-            (
-                Some(fill(
-                    Bounds::from_corners(
-                        point(left + line.x_for_index(selected_range.start), bounds.top()),
-                        point(left + line.x_for_index(selected_range.end), bounds.bottom()),
-                    ),
+            for (x0, x1, y, more) in pieces(&selected_range) {
+                // Chọn qua dấu xuống dòng → nhô thêm một chút để thấy cả dòng trống được chọn.
+                let x1 = if more { x1 + px(5.) } else { x1 };
+                selection.push(fill(
+                    Bounds::from_corners(origin + point(x0, y), origin + point(x1, y + line_h)),
                     theme::alpha(theme::BLURPLE, 0.55),
-                )),
-                None,
-            )
-        };
-        let emojis = emoji_list
-            .into_iter()
-            .map(|(r, image)| (line.x_for_index(r.start), line.x_for_index(r.end), image))
-            .collect();
-        PrepaintState { line: Some(line), cursor, selection, chips, scroll_x, emojis, font_size }
+                ));
+            }
+        }
+        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+        PrepaintState { rows, cursor: caret, selection, chips, scroll, emojis, font_size }
     }
 
     fn paint(
@@ -933,29 +1142,24 @@ impl Element for TextElement {
         if !disabled {
             window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
         }
-        let line = prepaint.line.take().unwrap();
-        let scroll_x = prepaint.scroll_x;
+        let rows = std::mem::take(&mut prepaint.rows);
+        let scroll = prepaint.scroll;
+        let origin = bounds.origin - scroll;
+        let line_h = window.line_height();
         let focused = focus_handle.is_focused(window);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for chip in prepaint.chips.drain(..) {
-                window.paint_quad(chip);
+            for quad in prepaint.chips.drain(..).chain(prepaint.selection.drain(..)) {
+                window.paint_quad(quad);
             }
-            if let Some(selection) = prepaint.selection.take() {
-                window.paint_quad(selection)
+            for (ix, row) in rows.iter().enumerate() {
+                let y = origin.y + line_h * ix as f32;
+                if y + line_h < bounds.top() || y > bounds.bottom() {
+                    continue;
+                }
+                row.line.paint(point(origin.x, y), line_h, gpui::TextAlign::Left, None, window, cx).ok();
             }
-            line.paint(
-                point(bounds.origin.x - scroll_x, bounds.origin.y),
-                window.line_height(),
-                gpui::TextAlign::Left,
-                None,
-                window,
-                cx,
-            )
-            .ok();
-            let origin_x = bounds.origin.x - scroll_x;
-            let line_h = window.line_height();
-            for (x0, x1, image) in std::mem::take(&mut prepaint.emojis) {
-                super::emoji::paint_over(window, cx, &image, origin_x + x0, origin_x + x1, bounds.origin.y, line_h, prepaint.font_size);
+            for (x0, x1, y, image) in std::mem::take(&mut prepaint.emojis) {
+                super::emoji::paint_over(window, cx, &image, origin.x + x0, origin.x + x1, origin.y + y, line_h, prepaint.font_size);
             }
             if focused && !disabled {
                 if let Some(cursor) = prepaint.cursor.take() {
@@ -965,9 +1169,11 @@ impl Element for TextElement {
         });
 
         self.input.update(cx, |input, _cx| {
-            input.last_layout = Some(line);
+            input.rows = rows;
+            input.row_h = line_h;
             input.last_bounds = Some(bounds);
-            input.scroll_x = scroll_x;
+            input.scroll_x = scroll.x;
+            input.scroll_y = scroll.y;
         });
     }
 }
@@ -1002,12 +1208,17 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::nav_up))
             .on_action(cx.listener(Self::nav_down))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::doc_start))
+            .on_action(cx.listener(Self::doc_end))
             .on_action(cx.listener(Self::nav_tab))
             .on_action(cx.listener(Self::nav_escape))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
             .text_size(px(self.text_px))
             .line_height(px((self.text_px * 1.45).round()))
             .when(self.disabled, |d| d.opacity(0.5))
@@ -1018,5 +1229,34 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lines_fold_after_spaces() {
+        // Mỗi byte rộng 1.
+        let wrap = |t: &str, w: f32| wrap_points(t, w, |i| i as f32);
+        assert!(wrap("ngan", 10.0).is_empty());
+        assert_eq!(wrap("mot hai ba bon", 8.0), vec![8]); // "mot hai " | "ba bon"
+        // Khoảng trắng cuối dòng không làm gập sớm.
+        assert_eq!(wrap("abcdefgh ij", 8.0), vec![9]);
+        // Từ dài hơn cả dòng → cắt giữa từ; vẫn gập được phần sau.
+        assert_eq!(wrap("abcdefghijkl mn", 5.0), vec![5, 10]);
+        // Không cắt giữa một ký tự nhiều byte.
+        let vn = "ếếếếếế";
+        assert!(wrap(vn, 7.0).iter().all(|i| vn.is_char_boundary(*i)));
+        // Ô quá hẹp không lặp vô hạn, mỗi dòng ít nhất một ký tự.
+        assert_eq!(wrap("abc", 0.0), vec![1, 2]);
+    }
+
+    #[test]
+    fn offset_finds_its_row() {
+        let starts = [0usize, 4, 5, 9]; // "abc\n" "\n" "xyz " (gập) "k"
+        let row = |o| row_at(starts.iter().copied(), o);
+        assert_eq!((row(0), row(3), row(4), row(5), row(8), row(9), row(50)), (0, 0, 1, 2, 2, 3, 3));
     }
 }

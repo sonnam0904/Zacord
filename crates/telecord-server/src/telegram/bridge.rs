@@ -45,6 +45,7 @@ struct Unread {
     count: i64,
     read_max: i64, // id tin cuối đã đọc
     top: i64,      // id tin mới nhất đã biết (mốc gửi khi đánh dấu đã đọc)
+    out_max: i64,  // id tin mới nhất của TÔI mà người khác đã đọc
 }
 
 #[derive(Default)]
@@ -217,7 +218,7 @@ fn note_unread(map: &mut HashMap<String, Unread>, dialogs: &Value) -> Vec<(Strin
         if u.count != count {
             changed.push((conv, count));
         }
-        *u = Unread { count, read_max: i64v(&d["read_inbox_max_id"]), top: i64v(&d["top_message"]).max(u.top) };
+        *u = Unread { count, read_max: i64v(&d["read_inbox_max_id"]), top: i64v(&d["top_message"]).max(u.top), out_max: i64v(&d["read_outbox_max_id"]).max(u.out_max) };
     }
     changed
 }
@@ -996,6 +997,20 @@ impl Telegram {
                 }
                 self.broadcast("pin_changed", &json!({}));
             }
+            // Người khác vừa đọc tin của tôi.
+            "updateReadHistoryOutbox" | "updateReadChannelOutbox" => {
+                let conv = match channel {
+                    Some(id) => Some(format!("-100{id}")),
+                    None => conv_of_peer(&u["peer"]),
+                };
+                let Some(conv) = conv else { return };
+                {
+                    let mut c = self.cache.lock().unwrap();
+                    let e = c.unread.entry(conv.clone()).or_default();
+                    e.out_max = e.out_max.max(i64v(&u["max_id"]));
+                }
+                self.broadcast("seen", &json!({ "convId": conv }));
+            }
             // Đã đọc ở thiết bị khác (hoặc ở đây): máy chủ báo luôn số còn chưa đọc.
             "updateReadHistoryInbox" | "updateReadChannelInbox" => {
                 let conv = if kind == "updateReadChannelInbox" { Some(format!("-100{}", i64v(&u["channel_id"]))) } else { conv_of_peer(&u["peer"]) };
@@ -1696,6 +1711,34 @@ impl Telegram {
 
     /// Thư mục hội thoại của Telegram (Cài đặt → Thư mục chat) theo dạng thư mục của GUI:
     /// [{id: "tg-<id>", name, icon, color, include, exclude, types, excludeTypes}] đúng thứ tự trên Telegram.
+    /// Thêm / bỏ một hội thoại khỏi thư mục Telegram → danh sách thư mục mới. Luôn sửa trên bản vừa lấy từ máy chủ để
+    /// không ghi đè thay đổi làm ở thiết bị khác.
+    fn set_folder_member(&self, b: &Value) -> Result<Value, RpcError> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _turn = ONE_AT_A_TIME.lock().unwrap();
+        let conv = s(b, "convId");
+        let id: i64 = s(b, "folderId").trim_start_matches("tg-").parse().map_err(|_| err(400, "thư mục không hợp lệ"))?;
+        let peer = self.input_peer(conv).ok_or_else(unknown_conv)?;
+        let res = self.call(json!({ "_": "messages.getDialogFilters" }))?;
+        let mut filter = res["filters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|f| f["_"] != "dialogFilterDefault" && i64v(&f["id"]) == id)
+            .cloned()
+            .ok_or_else(|| err(404, "thư mục này không còn trên Telegram"))?;
+        convert::edit_folder(&mut filter, conv, peer, self.my_id(), b["member"] == true, b["exclude"] == true).map_err(|e| err(400, e))?;
+        self.call(json!({ "_": "messages.updateDialogFilter", "id": id, "filter": filter })).map_err(|e| {
+            if e.message.contains("TOO_MUCH") || e.message.contains("TOO_MANY") {
+                err(400, "thư mục đã đủ số hội thoại Telegram cho phép")
+            } else {
+                e
+            }
+        })?;
+        self.cache.lock().unwrap().folders = None;
+        self.folders()
+    }
+
     fn folders(&self) -> Result<Value, RpcError> {
         if let Some(v) = self.cache.lock().unwrap().folders.clone() {
             return Ok(v);
@@ -1932,6 +1975,56 @@ impl Telegram {
         let has_more = res["_"] != "messages.messages" && raw.len() as i32 >= limit;
         let msgs = self.convert_page(conv, &raw);
         Ok(json!({ "messages": msgs, "total": total, "hasMore": has_more }))
+    }
+
+    /// Tin của tôi đã được đọc tới đâu: `{supported, maxId}`.
+    fn read_state(&self, conv: &str) -> Result<Value, RpcError> {
+        // Kênh phát tin không có "đã đọc" (chỉ có lượt xem); Tin nhắn đã lưu chỉ có mình tôi.
+        if self.is_broadcast(conv) || conv == self.my_id().to_string() {
+            return Ok(json!({ "supported": false }));
+        }
+        let known = self.cache.lock().unwrap().unread.get(conv).map_or(0, |u| u.out_max);
+        if known == 0 {
+            let peer = self.input_peer(conv).ok_or_else(unknown_conv)?;
+            let res = self.call(json!({ "_": "messages.getPeerDialogs", "peers": [{ "_": "inputDialogPeer", "peer": peer }] }))?;
+            self.ingest(&res);
+            let max = res["dialogs"].as_array().into_iter().flatten().map(|d| i64v(&d["read_outbox_max_id"])).max().unwrap_or(0);
+            let mut c = self.cache.lock().unwrap();
+            if let Some(u) = c.unread.get_mut(conv) {
+                u.out_max = u.out_max.max(max);
+            }
+            return Ok(json!({ "supported": true, "maxId": max }));
+        }
+        Ok(json!({ "supported": true, "maxId": known }))
+    }
+
+    /// Ai đã đọc tin `id` của tôi: `{readers: [{userId, name, avatar, at}], note?}` (`at` ms, 0 = không rõ).
+    fn readers(&self, conv: &str, id: i64) -> Result<Value, RpcError> {
+        let peer = self.input_peer(conv).ok_or_else(unknown_conv)?;
+        let reader = |uid: i64, at: i64| json!({ "userId": uid.to_string(), "name": self.user_name(uid), "avatar": self.peer_avatar(&uid.to_string()), "at": at * 1000 });
+        if let Some(ConvRef::User(uid)) = parse_conv(conv) {
+            return match self.call(json!({ "_": "messages.getOutboxReadDate", "peer": peer, "msg_id": id })) {
+                Ok(res) => Ok(json!({ "readers": [reader(uid, i64v(&res["date"]))] })),
+                // Đã đọc nhưng máy chủ không cho biết lúc nào (quyền riêng tư của một trong hai bên / tin quá cũ).
+                Err(e) if e.message != "MESSAGE_NOT_READ_YET" && read_note(&e.message).is_some() => {
+                    Ok(json!({ "readers": [reader(uid, 0)], "note": read_note(&e.message) }))
+                }
+                Err(e) if read_note(&e.message).is_some() => Ok(json!({ "readers": [], "note": read_note(&e.message) })),
+                Err(e) => Err(e),
+            };
+        }
+        let res = match self.call(json!({ "_": "messages.getMessageReadParticipants", "peer": peer, "msg_id": id })) {
+            Ok(v) => v,
+            Err(e) => return read_note(&e.message).map(|note| json!({ "readers": [], "note": note })).ok_or(e),
+        };
+        let mut list: Vec<(i64, i64)> = res.as_array().into_iter().flatten().map(|r| (i64v(&r["user_id"]), i64v(&r["date"]))).filter(|r| r.0 != self.my_id()).collect();
+        list.sort_by_key(|r| std::cmp::Reverse(r.1));
+        // Máy chủ chỉ trả id → người chưa gặp thì đọc danh sách thành viên để có tên.
+        let stranger = { let c = self.cache.lock().unwrap(); list.iter().any(|r| !c.users.contains_key(&r.0)) };
+        if stranger {
+            let _ = self.group_full(conv);
+        }
+        Ok(json!({ "readers": list.into_iter().map(|(uid, at)| reader(uid, at)).collect::<Vec<_>>() }))
     }
 
     /// Các tin đang ghim trong hội thoại (mới → cũ), cùng dạng với GET /messages.
@@ -2910,6 +3003,8 @@ impl Telegram {
                 }
                 reply(self.history(&conv, limit, before))
             }
+            ("GET", ["session", _, "read-state"]) => reply(self.read_state(&q("threadId"))),
+            ("GET", ["session", _, "readers"]) => reply(self.readers(&q("threadId"), q("msgId").parse().unwrap_or(0))),
             ("GET", ["session", _, "pinned-messages"]) => reply(self.pinned_messages(&q("threadId"))),
             ("POST", ["session", _, "send"]) => {
                 let (conv, text) = (s(b, "threadId"), s(b, "message"));
@@ -2975,6 +3070,7 @@ impl Telegram {
                 respond(&stream, "200 OK", &json!({ "ids": [id], "userId": id, "displayName": self.user_name(self.my_id()) }))
             }
             ("GET", ["session", _, "folders"]) => reply(self.folders()),
+            ("POST", ["session", _, "folder-member"]) => reply(self.set_folder_member(b)),
             ("POST" | "PUT" | "DELETE", ["session", _, "reminder"]) => {
                 let (status, body) = self.reminder_action(&req.method, b);
                 respond(&stream, status, &body)
@@ -3022,6 +3118,18 @@ impl Telegram {
 }
 
 // ---- trả tệp qua HTTP ----
+
+/// Lỗi "ai đã đọc" của Telegram → câu giải thích (None = lỗi khác).
+fn read_note(error: &str) -> Option<&'static str> {
+    Some(match error {
+        "CHAT_TOO_BIG" => "Nhóm quá đông — Telegram không cho biết ai đã đọc.",
+        "MSG_TOO_OLD" | "MESSAGE_TOO_OLD" => "Tin đã quá cũ — Telegram chỉ giữ danh sách người đọc trong vài ngày.",
+        "MESSAGE_NOT_READ_YET" => "Chưa ai đọc tin này.",
+        "USER_PRIVACY_RESTRICTED" => "Người này ẩn thời điểm đọc tin.",
+        "YOUR_PRIVACY_RESTRICTED" => "Bạn đang ẩn thời điểm đọc tin của mình nên Telegram cũng không cho xem của người khác.",
+        _ => return None,
+    })
+}
 
 /// Chủ đề gợi ý ở trang chủ bảng chọn ảnh động (Telegram không có danh sách này): tên hiển thị → từ khoá tìm.
 fn gif_topics() -> Value {
@@ -3160,6 +3268,23 @@ mod tests {
         t.on_single_update(&json!({ "_": "updatePinnedMessages", "pinned": true, "peer": { "_": "peerUser", "user_id": 9 }, "messages": [4], "pts": 1, "pts_count": 1 }), false);
         t.on_single_update(&json!({ "_": "updatePinnedChannelMessages", "channel_id": 7, "messages": [4], "pts": 1, "pts_count": 1 }), false);
         assert_eq!(frames(&rx, "pinned_messages"), vec![json!({ "convId": "9" }), json!({ "convId": "-1007" })]);
+    }
+
+    #[test]
+    fn read_receipts_reach_gui() {
+        let t = Telegram::for_test();
+        let rx = listen(&t);
+        t.on_single_update(&json!({ "_": "updateReadHistoryOutbox", "peer": { "_": "peerUser", "user_id": 9 }, "max_id": 40, "pts": 1, "pts_count": 1 }), false);
+        t.on_single_update(&json!({ "_": "updateReadChannelOutbox", "channel_id": 7, "max_id": 12 }), true);
+        t.on_single_update(&json!({ "_": "updateReadHistoryOutbox", "peer": { "_": "peerUser", "user_id": 9 }, "max_id": 30, "pts": 1, "pts_count": 1 }), false);
+        assert_eq!(frames(&rx, "seen").len(), 3);
+        assert_eq!(t.read_state("9").unwrap(), json!({ "supported": true, "maxId": 40 }));
+        assert_eq!(t.read_state("-1007").unwrap()["maxId"], 12);
+        let peer = json!({ "_": "inputPeerSelf" });
+        for m in ["messages.getMessageReadParticipants", "messages.getOutboxReadDate"] {
+            assert!(tl::encode(&json!({ "_": m, "peer": peer, "msg_id": 5 })).is_ok());
+        }
+        assert!(read_note("CHAT_TOO_BIG").is_some() && read_note("PEER_ID_INVALID").is_none());
     }
 
     #[test]

@@ -17,7 +17,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use serde_json::{Value, json};
 
 use super::types::{
-    Contact, Conversation, GifInfo, GroupInfo, Message, Reaction, StickerInfo, StickerPack, ThreadType, UserInfo, jarr, jstr,
+    Contact, Conversation, GifInfo, GroupInfo, Message, Reaction, ReadState, Reader, StickerInfo, StickerPack, ThreadType, UserInfo, jarr, jstr,
     num_str,
 };
 
@@ -75,6 +75,8 @@ pub enum ServerEvent {
     PinChanged,
     /// Danh sách TIN ghim trong một hội thoại vừa đổi (ai đó ghim / bỏ ghim) — conv_id.
     PinnedMessagesChanged(String),
+    /// Có người vừa đọc tin của tôi trong hội thoại này — conv_id.
+    Seen(String),
     /// Kho bảo mật đổi (đặt/đổi/xoá mã, ẩn/bỏ ẩn hội thoại) — có thể từ thiết bị khác (Lotus Chat).
     SecureFolderChanged,
     /// Kết bạn / huỷ kết bạn xảy ra phía Zalo (vd người kia vừa đồng ý) — mọi id (dài/ngắn) của người đó.
@@ -657,6 +659,29 @@ impl ZcaClient {
         }
         let o = self.get_json(&suffix)?;
         Ok(jarr(&o, "messages").iter().map(|v| self.tag(Message::from_json(v))).collect())
+    }
+
+    /// Tin của tôi trong hội thoại đã được đọc tới đâu.
+    pub fn read_state(&self, thread_id: &str, ty: ThreadType) -> ApiResult<ReadState> {
+        let o = self.get_json(&format!("read-state?threadId={}&type={}", url_encode(thread_id), ty.as_str()))?;
+        Ok(ReadState {
+            supported: o.get("supported").and_then(Value::as_bool).unwrap_or(false),
+            max_id: super::types::jnum(&o, "maxId"),
+            max_ts: super::types::jnum(&o, "maxTs"),
+        })
+    }
+
+    /// Ai đã đọc tin `m` của tôi → (danh sách, lời giải thích của máy chủ khi không cho biết đủ).
+    pub fn readers(&self, thread_id: &str, ty: ThreadType, m: &Message) -> ApiResult<(Vec<Reader>, String)> {
+        let o = self.get_json(&format!(
+            "readers?threadId={}&type={}&msgId={}&ts={}",
+            url_encode(thread_id), ty.as_str(), url_encode(&m.msg_id), m.ts
+        ))?;
+        let list = jarr(&o, "readers")
+            .iter()
+            .map(|r| Reader { id: jstr(r, "userId"), name: jstr(r, "name"), avatar: jstr(r, "avatar"), at: super::types::jnum(r, "at") })
+            .collect();
+        Ok((list, jstr(&o, "note")))
     }
 
     fn messages_page(&self, thread_id: &str, limit: usize, at: &str) -> ApiResult<(Vec<Message>, bool)> {
@@ -1300,6 +1325,13 @@ impl ZcaClient {
         Ok(jarr(&self.get_json("folders")?, "folders").to_vec())
     }
 
+    /// POST /folder-member — thêm / bỏ hội thoại khỏi một thư mục Telegram → danh sách thư mục mới. `exclude` = bỏ mà hội
+    /// thoại vẫn lọt vào nhờ loại của thư mục.
+    pub fn set_folder_member(&self, folder_id: &str, conv_id: &str, member: bool, exclude: bool) -> ApiResult<Vec<Value>> {
+        let body = json!({ "folderId": folder_id, "convId": conv_id, "member": member, "exclude": exclude });
+        Ok(jarr(&self.post_json("folder-member", body)?, "folders").to_vec())
+    }
+
     /// GET /pinned-conversations — danh sách convId đã ghim trên server (đã gỡ tiền tố g/u).
     pub fn pinned_conversations(&self) -> ApiResult<Vec<String>> {
         let o = self.get_json("pinned-conversations")?;
@@ -1601,6 +1633,7 @@ impl ZcaClient {
                         "mute" => Some(ServerEvent::Mute(jstr(data, "convId"), super::types::jnum(data, "mutedUntil"))),
                         "pin_changed" => Some(ServerEvent::PinChanged),
                         "pinned_messages" => Some(ServerEvent::PinnedMessagesChanged(jstr(data, "convId"))),
+                        "seen" => Some(ServerEvent::Seen(jstr(data, "convId"))),
                         "secure_folder_changed" => Some(ServerEvent::SecureFolderChanged),
                         "friendship" => Some(ServerEvent::Friendship {
                             ids: data

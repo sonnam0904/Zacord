@@ -13,7 +13,7 @@ use gpui::{
     MouseDownEvent, SharedString, Size, Stateful, StyledText, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
 
-use crate::bridge::{FriendSource, Kind, ThreadType};
+use crate::bridge::{FriendSource, Kind, Reader, ThreadType};
 use crate::theme;
 use crate::ui::{audio_player, sticker_anim};
 use crate::ui::images::{self, jxl_to_jpg};
@@ -351,7 +351,7 @@ impl MessageView {
                             div()
                                 .absolute()
                                 .right(px(16.))
-                                .bottom(px(INPUT_H + 24. + 8.))
+                                .bottom(gpui::relative(1.)).mb(px(8.))
                                 .child(self.picker.clone()),
                         )
                     })
@@ -360,7 +360,7 @@ impl MessageView {
                             div()
                                 .absolute()
                                 .left(px(16.))
-                                .bottom(px(INPUT_H + 24. + 8.))
+                                .bottom(gpui::relative(1.)).mb(px(8.))
                                 .w(px(220.))
                                 .p(px(8.))
                                 .bg(rgb(theme::BG_MENU))
@@ -380,13 +380,14 @@ impl MessageView {
                         )
                     })
                     .children(completer.map(|popup| {
-                        div().absolute().left(px(16.)).right(px(16.)).bottom(px(INPUT_H + 24. + 8.)).child(popup)
+                        div().absolute().left(px(16.)).right(px(16.)).bottom(gpui::relative(1.)).mb(px(8.)).child(popup)
                     }))
                     .child(
                         div()
-                            .h(px(INPUT_H))
+                            // Cao dần theo số dòng đang soạn; các nút ở lại hàng cuối.
+                            .min_h(px(INPUT_H))
                             .flex()
-                            .items_center()
+                            .items_end()
                             .pr(px(8.))
                             .rounded(px(8.))
                             .bg(rgb(theme::BG_INPUT))
@@ -396,6 +397,7 @@ impl MessageView {
                                     .size(px(24.))
                                     .ml(px(10.))
                                     .mr(px(10.))
+                                    .mb(px((INPUT_H - 24.) / 2.))
                                     .flex_none()
                                     .flex()
                                     .items_center()
@@ -414,7 +416,8 @@ impl MessageView {
                                         }
                                     })),
                             )
-                            .child(self.input.clone())
+                            // Chữ 15px → dòng 22px: đệm để một dòng nằm giữa ô.
+                            .child(div().flex().flex_1().min_w_0().py(px((INPUT_H - 22.) / 2.)).child(self.input.clone()))
                             .child(
                                 Self::input_icon("input-sticker", "sticker", "Sticker").on_click(cx.listener(
                                     |this, _, window, cx| this.toggle_picker(PickerTab::Sticker, window, cx),
@@ -1117,6 +1120,44 @@ impl MessageView {
 
     /// Một tin thường. `grouped` = tin tiếp theo của CÙNG người gửi liền trước: ẩn avatar + tên/giờ,
     /// gutter trái chứa GIỜ gửi (hiện khi hover), canh lề trùng cột nội dung tin đầu.
+    /// Dòng nhỏ dưới tin tôi gửi: "Đã đọc" (nhóm: kèm ảnh những người đã đọc, bấm để xem danh sách) ở tin mới nhất đã có
+    /// người đọc, "Đã gửi" ở tin mới nhất chưa ai đọc.
+    fn render_read_mark(&self, row: &MsgRow, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const FACES: usize = 6;
+        let (uid, read) = (row.uid, self.read_mark == Some(row.uid));
+        if !read && self.sent_mark != Some(uid) {
+            return None;
+        }
+        let color = if read { theme::BLURPLE } else { theme::TEXT_DIM };
+        let line = div()
+            .id(("read-mark", uid as usize))
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .text_size(px(12.))
+            .text_color(rgb(theme::TEXT_DIM))
+            .child(icons::icon(if read { "check-all" } else { "check" }, 14.0, color))
+            .child(if read { "Đã đọc" } else { "Đã gửi" });
+        if !read {
+            return Some(line.into_any_element());
+        }
+        let readers: &[Reader] =
+            if self.ty == ThreadType::Group && self.mark_readers.0 == row.msg.msg_id { &self.mark_readers.1 } else { &[] };
+        let more = readers.len().saturating_sub(FACES);
+        let names = readers.iter().take(20).map(|r| if r.name.is_empty() { r.id.as_str() } else { r.name.as_str() }).collect::<Vec<_>>().join(", ");
+        let tip = if names.is_empty() { "Xem ai đã đọc".to_string() } else { format!("{names}{}", if readers.len() > 20 { "…" } else { "" }) };
+        Some(
+            line.cursor_pointer()
+                .hover(|s| s.text_color(rgb(theme::TEXT_BRIGHT)))
+                .children(readers.iter().take(FACES).map(|r| images::avatar(&r.avatar, if r.name.is_empty() { &r.id } else { &r.name }, 16.0, cx)))
+                .when(more > 0, |d| d.child(SharedString::from(format!("+{more}"))))
+                .tooltip(ui::tip(tip))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_readers(uid, cx)))
+                .into_any_element(),
+        )
+    }
+
     fn render_message_row(&self, row: &MsgRow, cx: &mut Context<Self>) -> AnyElement {
         let uid = row.uid;
         let key = uid as usize;
@@ -1327,6 +1368,7 @@ impl MessageView {
             }
             col = col.child(chips);
         }
+        col = col.children(self.render_read_mark(row, cx));
 
         div()
             .w_full()
@@ -2830,6 +2872,7 @@ impl MessageView {
         let pinned = self.is_pinned(&row.msg);
         let can_pin = has_ids && !matches!(row.pc.kind, Kind::System | Kind::Empty);
         let private_native = self.client.has_private_pins(self.ty);
+        let can_see_readers = has_ids && self.read_state.supported && self.is_mine(&row.msg) && !matches!(row.pc.kind, Kind::System | Kind::Call);
         // Thu hồi: chỉ tin của mình; tin báo cuộc gọi không thu hồi được.
         let mine = self.is_mine(&row.msg) && row.pc.kind != Kind::Call;
         let from_id = row.msg.from_id.clone();
@@ -2970,6 +3013,12 @@ impl MessageView {
                                         }))
                                         .on_click(act!(cx, move |this: &mut Self, cx: &mut Context<Self>| this.pin_message(uid, true, cx))),
                                 ),
+                        )
+                    })
+                    .when(can_see_readers, |d| {
+                        d.child(
+                            Self::menu_item("menu-readers", "check-all", "Ai Đã Đọc", true)
+                                .on_click(act!(cx, move |this: &mut Self, cx: &mut Context<Self>| this.show_readers(uid, cx))),
                         )
                     })
                     .child(

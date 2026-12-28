@@ -66,7 +66,8 @@ Dùng Telegram ngay trong Zacord, cạnh Zalo và Lotus Chat, không cần cài 
 - Chat riêng, nhóm, siêu nhóm và kênh: văn bản, ảnh, album, video, file, tin thoại, sticker, link, vị trí;
   **trả lời, thu hồi, thả cảm xúc**, @nhắc tên, gửi ảnh / file.
 - **Ảnh động**: tìm theo từ khoá, theo chủ đề gợi ý hoặc xem mục đang thịnh hành, bấm là gửi.
-- **Thư mục chat** đã tạo trên Telegram tự hiện ở cột trái của Zacord.
+- **Thư mục chat** đã tạo trên Telegram tự hiện ở cột trái của Zacord. Chuột phải vào hội thoại để thêm / bỏ khỏi
+  thư mục, thay đổi được ghi lên Telegram.
 - **Nhắc hẹn từ tin nhắn Telegram** được lưu vào **Lịch**. Đang đăng nhập Lotus Chat thì **Lota** cũng nhắc bạn,
   kèm tên hội thoại Telegram.
 - Số chưa đọc, ghim và **tắt thông báo** đồng bộ hai chiều với app Telegram. Hội thoại trong *Lưu trữ* tính như tắt âm.
@@ -219,6 +220,7 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
 
 | Phím | Tác dụng |
 |---|---|
+| `Enter` · `Shift+Enter` | Gửi tin · xuống dòng trong ô nhập |
 | `Ctrl+F` | Tìm trong hội thoại đang mở |
 | `Ctrl+K` | Tìm trong mọi hội thoại |
 | `Ctrl+Shift+V` | Mở popup Clipboard tại chỗ đang gõ (đổi được trong Cài đặt → Tiện ích) |

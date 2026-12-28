@@ -520,18 +520,40 @@ impl ConversationList {
 
     /// Thêm / bỏ hội thoại khỏi một thư mục (menu chuột phải).
     fn toggle_in_folder(&mut self, folder_id: &str, conv_id: &str, cx: &mut Context<Self>) {
-        if let Some(f) = self.folders.iter().find(|f| f.id == folder_id && f.is_synced()) {
-            let note = format!("“{}” đồng bộ từ Telegram — thêm / bỏ hội thoại trong app Telegram", f.name);
-            return self.show_toast(note, true, cx);
-        }
         let Some(row) = self.row_by_id(conv_id).cloned() else { return };
         let facts = self.facts(&row);
         let muted = facts.muted;
         let Some(folder) = self.folders.iter_mut().find(|f| f.id == folder_id) else { return };
         let facts = ConvFacts { muted, ..facts };
-        let member = folder.matches(&facts);
+        let member = folder.has_member(&facts);
         folder.set_member(&facts, !member);
         let (name, still) = (folder.name.clone(), folder.matches(&facts));
+        if folder.is_synced() {
+            // Đổi ngay trên màn hình, rồi ghi lên Telegram; máy chủ trả danh sách thật → ghép lại.
+            let exclude = folder.exclude.iter().any(|x| x == conv_id);
+            let (client, fid, cid, label) = (self.client.clone(), folder.id.clone(), conv_id.to_string(), name.clone());
+            ui::api(
+                cx,
+                move || {
+                    let result = client.set_folder_member(&fid, &cid, !member, exclude);
+                    // Lỗi → lấy lại bản trên Telegram để bỏ thay đổi tạm trên màn hình.
+                    let actual = if result.is_err() { client.folders().ok() } else { None };
+                    (result, actual)
+                },
+                move |this, (result, actual), cx| match result {
+                    Ok(folders) => {
+                        this.sync_server_folders(&folders, cx);
+                        this.show_toast(if member { format!("Đã bỏ khỏi “{label}”") } else { format!("Đã thêm vào “{label}”") }, false, cx);
+                    }
+                    Err(e) => {
+                        if let Some(folders) = actual {
+                            this.sync_server_folders(&folders, cx);
+                        }
+                        this.show_toast(format!("Không đổi được thư mục “{label}”: {}", e.message), true, cx);
+                    }
+                },
+            );
+        }
         chat_folders::save(self.client.kind(), &self.folders);
         if !member && !still {
             // Bị loại trừ theo loại (đã tắt âm / đã đọc) nên thêm đích danh vẫn không hiện.
@@ -894,6 +916,7 @@ impl ConversationList {
             }
             "mute" => self.set_sub(SubMenu::Mute, cx),
             "invite" => self.set_sub(SubMenu::Invite, cx),
+            "folders" => self.set_sub(SubMenu::Folders, cx),
             _ => {}
         }
     }
@@ -1475,6 +1498,16 @@ impl ConversationList {
             .occlude()
     }
 
+    /// Menu con bên phải một mục: ngang hàng với mục đó, chạm mép cửa sổ thì tự đẩy vào trong cho thấy trọn.
+    fn flyout(list: impl IntoElement) -> Div {
+        div()
+            .absolute()
+            .left(relative(1.))
+            .top(px(-6.))
+            // Khe 10px nằm trong vùng của menu con → rê chuột qua không bị đóng.
+            .child(anchored().snap_to_window_with_margin(Edges::all(px(8.))).child(div().pl(px(10.)).child(list)))
+    }
+
     fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let row = self.row_by_id(&menu.conv_id)?;
@@ -1635,7 +1668,7 @@ impl ConversationList {
                     );
                 }
                 invite = invite.child(
-                    div().absolute().left(relative(1.)).top(px(-6.)).pl(px(10.)).child(Self::menu_panel().w(px(240.)).child(list)),
+                    Self::flyout(Self::menu_panel().w(px(240.)).child(list)),
                 );
             }
             panel = panel.child(invite);
@@ -1656,7 +1689,7 @@ impl ConversationList {
         // ---- "Thêm vào thư mục ›" — flyout: các thư mục (✓ = đang thuộc) + "Thư mục mới…" ----
         panel = panel.child(Self::menu_separator());
         let mut folders_item = div().relative().child(
-            Self::menu_item("cm-folders", "Thêm vào thư mục", true, false)
+            Self::menu_item("cm-folders", "Thêm / bỏ khỏi thư mục", true, false)
                 .when(sub == SubMenu::Folders, |d| d.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::WHITE)))
                 .child(icons::icon("chevron-right", 14.0, theme::TEXT_MUTED))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| if *hovered { this.set_sub(SubMenu::Folders, cx) }))
@@ -1665,13 +1698,16 @@ impl ConversationList {
         if sub == SubMenu::Folders {
             let facts = self.facts(row);
             let mut list = Self::menu_panel().w(px(220.));
+            // Nhiều thư mục → cuộn trong danh sách; "Thư mục mới…" luôn thấy.
+            let mut rows = div().id("cm-folder-list").flex().flex_col().max_h(px(380.)).overflow_y_scroll();
             for (ix, folder) in self.folders.iter().enumerate() {
-                let member = folder.matches(&facts);
+                let member = folder.has_member(&facts);
                 let (fid, cid) = (folder.id.clone(), id.clone());
-                list = list.child(
+                rows = rows.child(
                     div()
                         .id(("cm-folder", ix))
                         .flex()
+                        .flex_none()
                         .items_center()
                         .gap(px(8.))
                         .px(px(8.))
@@ -1679,7 +1715,6 @@ impl ConversationList {
                         .rounded(px(4.))
                         .cursor_pointer()
                         .text_color(rgb(theme::TEXT))
-                        .when(folder.is_synced(), |d| d.opacity(0.5))
                         .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::WHITE)))
                         .child(icons::icon(&folder.icon, 16.0, folder.color_rgb().unwrap_or(theme::TEXT_MUTED)))
                         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(folder.name.clone())))
@@ -1694,7 +1729,7 @@ impl ConversationList {
                 );
             }
             if !self.folders.is_empty() {
-                list = list.child(Self::menu_separator());
+                list = list.child(rows).child(Self::menu_separator());
             }
             let cid = id.clone();
             list = list.child(Self::menu_item("cm-folder-new", "Thư mục mới…", true, false).on_mouse_down(
@@ -1704,7 +1739,7 @@ impl ConversationList {
                     cx.emit(ConvListEvent::EditFolder { folder_id: None, add_conv: Some(cid.clone()) });
                 }),
             ));
-            folders_item = folders_item.child(div().absolute().left(relative(1.)).top(px(-6.)).pl(px(10.)).child(list));
+            folders_item = folders_item.child(Self::flyout(list));
         }
         panel = panel.child(folders_item);
 
@@ -1738,7 +1773,7 @@ impl ConversationList {
                     ));
                 }
                 // Mục cuối menu → flyout neo ĐÁY để không tràn xuống dưới cửa sổ.
-                mute = mute.child(div().absolute().left(relative(1.)).bottom(px(-6.)).pl(px(10.)).child(list));
+                mute = mute.child(Self::flyout(list));
             }
             panel = panel.child(mute);
         }
@@ -2138,7 +2173,7 @@ impl Render for ConversationList {
                         .py(px(12.))
                         .text_size(px(13.))
                         .text_color(rgb(theme::TEXT_DIM))
-                        .child("Thư mục chưa có hội thoại nào. Chuột phải một hội thoại → “Thêm vào thư mục”, hoặc bấm “Sửa”."),
+                        .child("Thư mục chưa có hội thoại nào. Chuột phải một hội thoại → “Thêm / bỏ khỏi thư mục”, hoặc bấm “Sửa”."),
                 )
             })
             // Danh sách hội thoại (+ nút "Lên đầu danh sách" khi đã cuộn xuống).

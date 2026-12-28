@@ -1219,6 +1219,21 @@ impl Store {
             .collect()
     }
 
+    /// Đã quá `ttl_ms` kể từ lần hỏi lại ảnh đại diện gần nhất của `key` (người: id dài; nhóm: "g" + id) chưa; rồi thì ghi
+    /// nhận là vừa hỏi. Lưu trong DB nên mở lại ứng dụng không phải hỏi lại từ đầu.
+    pub fn take_avatar_check(&self, key: &str, ttl_ms: i64) -> bool {
+        let (now, conn) = (now_ms(), self.conn.lock().unwrap());
+        // Mốc nằm ở tương lai (đồng hồ máy từng chạy sai) cũng coi là đã hết hạn.
+        conn.execute(
+            "INSERT INTO avatar_checks (id, checked_at) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET checked_at = excluded.checked_at
+                WHERE checked_at <= excluded.checked_at - ?3 OR checked_at > excluded.checked_at",
+            params![key, now, ttl_ms],
+        )
+        .unwrap_or(0)
+            > 0
+    }
+
     /// Danh bạ vừa nạp chỉ ghi vào hàng id dài → chép ảnh sang hàng id ngắn của cùng người.
     pub async fn sync_short_id_avatars(&self) {
         let conn = self.conn.lock().unwrap();
@@ -1841,6 +1856,86 @@ impl Store {
             }
         }
         out
+    }
+
+    // ---- "Đã xem" --------------------------------------------------------------------------------
+
+    /// Hội thoại + thời điểm của tin mang một trong các id này (tìm trong `conv_hint` trước — có chỉ mục).
+    fn seen_target(conn: &Connection, uid: &str, conv_hint: &str, ids: &[String]) -> Option<(String, i64)> {
+        for by_conv in [true, false] {
+            if by_conv && conv_hint.is_empty() {
+                continue;
+            }
+            for id in ids.iter().filter(|id| !id.is_empty() && *id != "0") {
+                let found = conn
+                    .query_row(
+                        "SELECT conv_id, ts FROM messages WHERE uid = ?1 AND msg_id = ?2 AND (?3 = '' OR conv_id = ?3) LIMIT 1",
+                        params![uid, id, if by_conv { conv_hint } else { "" }],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+        None
+    }
+
+    /// Ghi nhận `readers` đã xem tới tin `ids` (rỗng = chat riêng: người xem là chính hội thoại đó). Trả hội thoại vừa
+    /// đổi; `Err(())` = chưa có tin này trong kho.
+    pub fn seen_add(&self, uid: &str, conv_hint: &str, ids: &[String], readers: &[String], at: i64) -> Result<Option<String>, ()> {
+        let conn = self.conn.lock().unwrap();
+        let (conv, ts) = Self::seen_target(&conn, uid, conv_hint, ids).ok_or(())?;
+        let one = [conv.clone()];
+        let mut changed = false;
+        for reader in if readers.is_empty() { &one[..] } else { readers } {
+            changed |= conn
+                .execute(
+                    "INSERT INTO seen (uid, conv_id, reader, msg_ts, at) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(uid, conv_id, reader) DO UPDATE SET msg_ts = excluded.msg_ts, at = excluded.at
+                        WHERE excluded.msg_ts > msg_ts",
+                    params![uid, conv, reader, ts, at],
+                )
+                .unwrap_or(0)
+                > 0;
+        }
+        Ok(changed.then_some(conv))
+    }
+
+    /// Những người đã xem tin gửi lúc `ts`: [(id, lúc xem ms — 0 = không rõ)]. Ai nhắn sau tin đó cũng tính là đã xem
+    /// (Zalo không gửi lại sự kiện đã xem của những lúc Zacord chưa chạy).
+    pub fn seen_readers(&self, uid: &str, conv: &str, ts: i64) -> Vec<(String, i64)> {
+        let conn = self.conn.lock().unwrap();
+        let mut out: Vec<(String, i64)> = Vec::new();
+        if let Ok(mut st) = conn.prepare_cached(
+            "SELECT reader, CASE WHEN msg_ts = ?3 THEN at ELSE 0 END FROM seen WHERE uid = ?1 AND conv_id = ?2 AND msg_ts >= ?3
+             UNION ALL
+             SELECT DISTINCT from_id, 0 FROM messages
+              WHERE uid = ?1 AND conv_id = ?2 AND ts > ?3 AND from_id NOT IN ('', '0', ?1) AND type <> 'group.event'",
+        ) {
+            if let Ok(rows) = st.query_map(params![uid, conv, ts], |r| Ok((r.get(0)?, r.get(1)?))) {
+                out.extend(rows.flatten());
+            }
+        }
+        out
+    }
+
+    /// Mốc (ms) của tin mới nhất đã có người khác xem trong hội thoại; `mine` = các id của tôi.
+    pub fn seen_upto(&self, uid: &str, conv: &str, mine: &[String]) -> i64 {
+        let conn = self.conn.lock().unwrap();
+        let mine_list = format!(",{},", mine.join(","));
+        conn.query_row(
+            "SELECT MAX(
+                COALESCE((SELECT MAX(msg_ts) FROM seen WHERE uid = ?1 AND conv_id = ?2 AND instr(?3, ',' || reader || ',') = 0), 0),
+                COALESCE((SELECT MAX(ts) - 1 FROM messages WHERE uid = ?1 AND conv_id = ?2 AND from_id NOT IN ('', '0')
+                             AND type <> 'group.event' AND instr(?3, ',' || from_id || ',') = 0), 0))",
+            params![uid, conv, mine_list],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
     }
 
     // ---- Ví QR (tài khoản ngân hàng đã lưu) ---------------------------------------------------
@@ -2496,6 +2591,22 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
          );
 
          -- Ví QR: tài khoản ngân hàng đã lưu (từ thẻ trong hội thoại `conv_id`, hoặc tự tạo: conv_id '').
+         -- Đã xem: tin mới nhất mà mỗi người đã xem trong từng hội thoại (sự kiện seen của Zalo).
+         CREATE TABLE IF NOT EXISTS seen (
+            uid      TEXT NOT NULL,
+            conv_id  TEXT NOT NULL,
+            reader   TEXT NOT NULL,
+            msg_ts   INTEGER NOT NULL,
+            at       INTEGER NOT NULL,
+            PRIMARY KEY (uid, conv_id, reader)
+         );
+
+         -- Lần hỏi lại ảnh đại diện gần nhất của từng người / nhóm (Store::take_avatar_check).
+         CREATE TABLE IF NOT EXISTS avatar_checks (
+            id         TEXT PRIMARY KEY,
+            checked_at INTEGER NOT NULL
+         );
+
          -- Ví QR chung của máy: content = JSON mã hoá (services::vault), key_hash = HMAC của khoá chống trùng.
          CREATE TABLE IF NOT EXISTS wallet (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3054,6 +3165,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn seen_tracks_latest_message_per_reader() {
+        let path = std::env::temp_dir().join(format!("zca-seen-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::connect(&cfg(&path.to_string_lossy())).await.unwrap();
+        let msg = |id: &str, conv: &str, from: &str, ts: i64| MessageRow {
+            uid: "me".into(), conv_id: conv.into(), msg_id: id.into(), cli_msg_id: format!("c{id}"), from_id: from.into(), ts, ..Default::default()
+        };
+        store.upsert_messages(&[msg("10", "g", "me", 100), msg("11", "g", "me", 200), msg("12", "g", "me", 300), msg("20", "ban", "me", 100)]).await;
+        let ids = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let mine = ids(&["me"]);
+        assert_eq!(store.seen_upto("me", "g", &mine), 0);
+        assert_eq!(store.seen_add("me", "g", &ids(&["11"]), &ids(&["a", "b"]), 5000), Ok(Some("g".into())));
+        // Sự kiện cũ tới muộn không kéo lùi; tin chưa có trong kho → báo để thử lại.
+        assert_eq!(store.seen_add("me", "g", &ids(&["10"]), &ids(&["a"]), 6000), Ok(None));
+        assert_eq!(store.seen_add("me", "g", &ids(&["99", "0", ""]), &ids(&["a"]), 6000), Err(()));
+        assert_eq!(store.seen_upto("me", "g", &mine), 200);
+        assert_eq!(store.seen_readers("me", "g", 200), vec![("a".to_string(), 5000), ("b".to_string(), 5000)]);
+        assert_eq!(store.seen_readers("me", "g", 100).iter().map(|r| r.1).sum::<i64>(), 0);
+        assert!(store.seen_readers("me", "g", 300).is_empty());
+        // Chat riêng: sự kiện mang id khác của người đó → lấy hội thoại theo tin.
+        assert_eq!(store.seen_add("me", "id-khac", &ids(&["0", "20"]), &[], 7000), Ok(Some("ban".into())));
+        assert_eq!(store.seen_readers("me", "ban", 100), vec![("ban".to_string(), 7000)]);
+        // Người nhắn sau tin của tôi cũng là người đã xem.
+        store.upsert_messages(&[msg("13", "g", "c", 400)]).await;
+        assert_eq!(store.seen_upto("me", "g", &mine), 399);
+        assert_eq!(store.seen_readers("me", "g", 300), vec![("c".to_string(), 0)]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
     async fn new_avatar_reaches_both_ids() {
         let path = std::env::temp_dir().join(format!("zca-ava-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -3069,6 +3210,12 @@ mod tests {
         assert_eq!(ids, vec!["123", "5000000000000000001"]);
         assert_eq!(store.resolve_profile("123").await.unwrap().1, "https://s120-1.x/2/duy.jpg?key=c");
         assert_eq!(store.resolve_profile("9").await.unwrap().1, "https://s120-1.x/1/k.jpg");
+        // Hỏi lại ảnh: lần đầu được, trong hạn thì không, hết hạn lại được; mỗi id một hạn riêng.
+        const H6: i64 = 6 * 3600 * 1000;
+        assert!(store.take_avatar_check("5000000000000000001", H6) && !store.take_avatar_check("5000000000000000001", H6));
+        assert!(store.take_avatar_check("g1", H6));
+        store.conn.lock().unwrap().execute("UPDATE avatar_checks SET checked_at = checked_at - ?1 WHERE id = 'g1'", params![H6]).unwrap();
+        assert!(store.take_avatar_check("g1", H6) && !store.take_avatar_check("g1", H6));
         // Nhóm: báo đổi đúng lúc ảnh / tên khác bản đã lưu.
         use crate::services::directory::store_group;
         let info = |n: &str, a: &str| serde_json::json!({ "gridInfoMap": { "g1": { "name": n, "avt": a } } });

@@ -99,6 +99,7 @@ struct Unread {
     read_max: i64, // id tin cuối đã đọc
     top: i64,      // id tin mới nhất đã biết (mốc gửi khi đánh dấu đã đọc)
     alias: bool,   // chat qua bí danh: getPeerDialogs không trả hội thoại này
+    out_max: i64,  // id tin mới nhất của TÔI mà người khác đã đọc
 }
 
 /// Ghi số chưa đọc từ `dialogs` máy chủ vừa trả → các hội thoại có số THAY ĐỔI.
@@ -114,7 +115,7 @@ fn note_unread(map: &mut HashMap<String, Unread>, dialogs: &Value) -> Vec<(Strin
         if u.count != count {
             changed.push((conv, count));
         }
-        *u = Unread { count, read_max: i64v(&d["read_inbox_max_id"]), top: i64v(&d["top_message"]).max(u.top), alias };
+        *u = Unread { count, read_max: i64v(&d["read_inbox_max_id"]), top: i64v(&d["top_message"]).max(u.top), alias, out_max: i64v(&d["read_outbox_max_id"]).max(u.out_max) };
     }
     changed
 }
@@ -278,7 +279,7 @@ mod tests {
             {"_": "dialogFolder"},
         ]);
         assert_eq!(note_unread(&mut map, &dialogs(5, false)), vec![("-7".to_string(), 5)]);
-        assert_eq!(map["-7"], Unread { count: 5, read_max: 10, top: 15, alias: false });
+        assert_eq!(map["-7"], Unread { count: 5, read_max: 10, top: 15, alias: false, out_max: 0 });
         assert!(note_unread(&mut map, &dialogs(5, false)).is_empty()); // không đổi → không báo
         assert_eq!(note_unread(&mut map, &dialogs(0, true)), vec![("-7".to_string(), 0), ("3".to_string(), 1)]);
         // Danh sách nhớ tạm mang số cũ → được thay bằng số mới.
@@ -321,7 +322,7 @@ mod tests {
             let frames: Vec<String> = rx.try_iter().filter(|f: &String| f.starts_with("event: unread")).collect();
             frames.last().map(|f| serde_json::from_str::<Value>(f.split("data: ").nth(1).unwrap().trim()).unwrap()["items"][0].clone())
         };
-        l.cache.lock().unwrap().unread.insert("-7".into(), Unread { count: 2, read_max: 10, top: 12, alias: false });
+        l.cache.lock().unwrap().unread.insert("-7".into(), Unread { count: 2, read_max: 10, top: 12, alias: false, out_max: 0 });
         let msg = |id: i64| json!({"_": "updateNewMessage", "message": {"_": "message", "id": id, "date": 1, "message": "hi", "from_id": 3,
                                     "to_id": {"_": "peerChat", "chat_id": 7}, "media": {"_": "messageMediaEmpty"}}});
         l.on_single_update(&msg(13));
@@ -396,6 +397,30 @@ mod tests {
                 assert_eq!(got, ids[10..], "add_offset={honors} step={step}");
             }
         }
+    }
+
+    #[test]
+    fn read_participants_any_element_size() {
+        let vector = |words: &[u32], n: u32| -> Vec<u8> {
+            [super::VECTOR, n].iter().chain(words).flat_map(|w| w.to_le_bytes()).collect()
+        };
+        assert_eq!(super::read_participants(&vector(&[7, 9], 2)), Some(vec![(7, 0), (9, 0)]));
+        assert_eq!(super::read_participants(&vector(&[7, 0, 9, 0], 2)), Some(vec![(7, 0), (9, 0)])); // long
+        assert_eq!(super::read_participants(&vector(&[7, 1766000000], 1)), Some(vec![(7, 1766000000)]));
+        assert_eq!(super::read_participants(&vector(&[0xabc, 7, 1766000000], 1)), Some(vec![(7, 1766000000)]));
+        assert_eq!(super::read_participants(&vector(&[], 0)), Some(vec![]));
+        assert_eq!(super::read_participants(&vector(&[1, 2, 3], 2)), None);
+        assert_eq!(super::read_participants(&[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn read_receipts_reach_gui() {
+        use serde_json::json;
+        let l = super::Lotus::for_test();
+        l.on_single_update(&json!({"_": "updateReadHistoryOutbox", "peer": {"_": "peerChat", "chat_id": 7}, "max_id": 14, "pts": 1, "pts_count": 1}));
+        l.on_single_update(&json!({"_": "updateReadChannelOutbox", "channel_id": 8, "max_id": 3}));
+        assert_eq!(l.read_state("-7").unwrap(), json!({ "supported": true, "maxId": 14 }));
+        assert_eq!(l.read_state("-1008").unwrap()["maxId"], 3);
     }
 
     #[test]
@@ -1723,6 +1748,20 @@ impl Lotus {
                 }
                 self.broadcast("secure_folder_changed", &json!({}));
             }
+            // Người khác vừa đọc tin của tôi.
+            "updateReadHistoryOutbox" | "updateReadHistoryOutboxAlias" | "updateReadChannelOutbox" => {
+                let conv = match u["_"].as_str() {
+                    Some("updateReadChannelOutbox") => Some(format!("-100{}", i64v(&u["channel_id"]))),
+                    _ => conv_of_peer(&u["peer"]),
+                };
+                let Some(conv) = conv else { return };
+                {
+                    let mut c = self.cache.lock().unwrap();
+                    let e = c.unread.entry(conv.clone()).or_default();
+                    e.out_max = e.out_max.max(i64v(&u["max_id"]));
+                }
+                self.broadcast("seen", &json!({ "convId": conv }));
+            }
             // Đã đọc ở thiết bị khác (hoặc ở đây): máy chủ báo luôn số còn chưa đọc.
             "updateReadHistoryInbox" | "updateReadHistoryInboxAlias" | "updateReadHistoryInboxWaitingGroup" | "updateReadChannelInbox" => {
                 let conv = match u["_"].as_str() {
@@ -2489,6 +2528,55 @@ impl Lotus {
         Ok(v)
     }
 
+    /// Tin của tôi đã được đọc tới đâu: `{supported, maxId}`.
+    fn read_state(&self, conv: &str) -> Result<Value, RpcError> {
+        if conv == self.my_id().to_string() {
+            return Ok(json!({ "supported": false })); // chỉ có mình tôi
+        }
+        let known = self.cache.lock().unwrap().unread.get(conv).map_or(0, |u| u.out_max);
+        if known > 0 {
+            return Ok(json!({ "supported": true, "maxId": known }));
+        }
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let mut w = Writer::new(0xe470bcfd); // messages.getPeerDialogs
+        w.u32(VECTOR).i32(1).u32(0xfcaafeb7); // inputDialogPeer
+        self.write_input_peer(&mut w, &peer);
+        let res = self.call_retry(&w.0)?;
+        self.ingest(&res);
+        let max = res["dialogs"].as_array().into_iter().flatten().map(|d| i64v(&d["read_outbox_max_id"])).max().unwrap_or(0);
+        if let Some(u) = self.cache.lock().unwrap().unread.get_mut(conv) {
+            u.out_max = u.out_max.max(max);
+        }
+        Ok(json!({ "supported": true, "maxId": max }))
+    }
+
+    /// Ai đã đọc tin `id` của tôi: `{readers: [{userId, name, avatar, at}], note?}` (`at` ms, 0 = không rõ).
+    fn readers(&self, conv: &str, id: i64) -> Result<Value, RpcError> {
+        let reader = |uid: i64, at: i64| json!({ "userId": uid.to_string(), "name": self.user_name(uid), "avatar": self.user_avatar(uid), "at": at * 1000 });
+        if let Some(ConvRef::User(uid)) = parse_conv(conv) {
+            // Chat riêng: máy chủ chỉ cho biết đã đọc tới tin nào, không kèm giờ.
+            let read = i64v(&self.read_state(conv)?["maxId"]) >= id;
+            return Ok(json!({ "readers": if read { vec![reader(uid, 0)] } else { vec![] } }));
+        }
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let mut w = Writer::new(0xe8db36e3); // messages.getMessageReadParticipants
+        self.write_input_peer(&mut w, &peer);
+        w.i32(id as i32);
+        let raw = match self.client()?.invoke_raw(&w.0) {
+            Ok(raw) => raw,
+            Err(e) => return read_note(&e.message).map(|note| json!({ "readers": [], "note": note })).ok_or(e),
+        };
+        let mut list = read_participants(&raw).ok_or_else(|| RpcError { code: -1, message: "không đọc được danh sách người đã xem".into() })?;
+        list.retain(|r| r.0 != self.my_id());
+        list.sort_by_key(|r| std::cmp::Reverse(r.1));
+        // Máy chủ chỉ trả id → người chưa gặp thì đọc danh sách thành viên để có tên.
+        let stranger = { let c = self.cache.lock().unwrap(); list.iter().any(|r| !c.users.contains_key(&r.0)) };
+        if stranger {
+            let _ = self.group_full(conv);
+        }
+        Ok(json!({ "readers": list.into_iter().map(|(uid, at)| reader(uid, at)).collect::<Vec<_>>() }))
+    }
+
     /// Các tin đang ghim trong hội thoại (tin mới trước), cùng dạng với GET /messages. App Lotus lấy danh sách này bằng
     /// messages.search với bộ lọc ghim; thông tin đầy đủ của người / nhóm chỉ mang MỘT tin ghim gần nhất → dùng để
     /// bù khi kết quả tìm thiếu.
@@ -3125,6 +3213,14 @@ impl Lotus {
                     Err(e) => fail(e),
                 }
             }
+            ("GET", ["session", _, "read-state"]) => match self.read_state(&q("threadId")) {
+                Ok(v) => respond(&stream, "200 OK", &v),
+                Err(e) => fail(e),
+            },
+            ("GET", ["session", _, "readers"]) => match self.readers(&q("threadId"), q("msgId").parse().unwrap_or(0)) {
+                Ok(v) => respond(&stream, "200 OK", &v),
+                Err(e) => fail(e),
+            },
             ("GET", ["session", _, "pinned-messages"]) => match self.pinned_messages(&q("threadId")) {
                 Ok(v) => respond(&stream, "200 OK", &v),
                 Err(e) => fail(e),
@@ -3492,6 +3588,51 @@ fn pin_log(tag: &str, v: &Value) {
     if std::env::var_os("LOTUS_PIN_LOG").is_some() {
         eprintln!("lotus: [ghim] {tag}: {v}");
     }
+}
+
+/// Lỗi "ai đã đọc" của máy chủ → câu giải thích (None = lỗi khác).
+fn read_note(error: &str) -> Option<&'static str> {
+    Some(match error {
+        "CHAT_TOO_BIG" => "Nhóm quá đông — Lotus không cho biết ai đã đọc.",
+        "MSG_TOO_OLD" | "MESSAGE_TOO_OLD" => "Tin đã quá cũ — Lotus không còn giữ danh sách người đọc.",
+        "MESSAGE_NOT_READ_YET" => "Chưa ai đọc tin này.",
+        _ => return None,
+    })
+}
+
+/// Kết quả messages.getMessageReadParticipants → [(id người đọc, lúc đọc (giây), 0 = không rõ)]. Client không để lộ kiểu
+/// trả về nên nhận theo cỡ phần tử: int id · long id / (int id, int giờ) · (mã kiểu, int id, int giờ).
+fn read_participants(raw: &[u8]) -> Option<Vec<(i64, i64)>> {
+    let word = |b: &[u8], i: usize| b.get(i * 4..i * 4 + 4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+    if word(raw, 0)? == super::tl::GZIP_PACKED {
+        let mut plain = Vec::new();
+        let packed = super::tl::Reader::new(&raw[4..]).bytes().ok()?;
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(packed), &mut plain).ok()?;
+        return read_participants(&plain);
+    }
+    if word(raw, 0)? != VECTOR {
+        return None;
+    }
+    let n = word(raw, 1)? as usize;
+    let body = &raw[8..];
+    if n == 0 {
+        return Some(Vec::new());
+    }
+    if body.len() % (n * 4) != 0 {
+        return None;
+    }
+    let words = body.len() / (n * 4);
+    (0..n)
+        .map(|ix| {
+            let at = |k: usize| word(body, ix * words + k).map(i64::from);
+            match words {
+                1 => Some((at(0)?, 0)),
+                2 => Some((at(0)?, at(1)?)),
+                3 => Some((at(1)?, at(2)?)),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 fn has_id(raw: &[Value], id: i64) -> bool {

@@ -20,7 +20,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::bridge::{
-    ApiError, ApiResult, Kind, Message, ParsedContent, Reaction, StickerInfo, ThreadType, ZcaClient, jarr, jstr, parse_content,
+    ApiError, ApiResult, Kind, Message, ParsedContent, Reaction, ReadState, Reader, StickerInfo, ThreadType, ZcaClient, jarr, jstr, parse_content,
 };
 use crate::ui::audio_player::{self, Track};
 use crate::ui::completion_popup::{CompletionItem, CompletionPopup};
@@ -252,6 +252,15 @@ pub struct MessageView {
     pub(super) reminder_titles: HashMap<String, String>,
     reminder_fetch_scheduled: bool,
 
+    /// Tin của tôi trong hội thoại đang mở đã được đọc tới đâu.
+    pub(super) read_state: ReadState,
+    read_gen: u64,
+    /// Dòng (uid) của tin mới nhất tôi gửi đã có người đọc / tin mới nhất tôi gửi nhưng chưa ai đọc.
+    pub(super) read_mark: Option<u64>,
+    pub(super) sent_mark: Option<u64>,
+    /// Nhóm: những người đã đọc tin ở `read_mark` (msg_id, danh sách).
+    pub(super) mark_readers: (String, Vec<Reader>),
+
     /// Tin đang ghim trong hội thoại (thanh ghim ở đầu khung chat) + tin đang hiện trên thanh.
     pub(super) pins: Vec<Message>,
     pub(super) pin_ix: usize,
@@ -423,6 +432,11 @@ impl MessageView {
             sticker_pending: HashSet::new(),
             reminder_titles: HashMap::new(),
             reminder_fetch_scheduled: false,
+            read_state: ReadState::default(),
+            read_gen: 0,
+            read_mark: None,
+            sent_mark: None,
+            mark_readers: Default::default(),
             pins: Vec::new(),
             pin_ix: 0,
             pins_open: false,
@@ -471,7 +485,7 @@ impl MessageView {
         ui::api(cx, move || client.me(), |this, result, cx| {
             if let Ok(v) = result {
                 this.my_ids = jarr(&v, "ids").iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
-                cx.notify();
+                this.update_read_marks(false, cx);
             }
         });
     }
@@ -554,6 +568,7 @@ impl MessageView {
         self.thread_id.clear();
         self.title.clear();
         self.clear_pins();
+        self.clear_read_state();
         self.cancel_reply(cx);
         self.hide_completer(cx);
         self.attachments.clear();
@@ -647,6 +662,7 @@ impl MessageView {
         // Đang xem / đang mở một đoạn cũ → giữ nguyên chỗ đọc; tin mới nạp khi cuộn xuống.
         if self.newer_gap || self.pending_jump.is_some() {
             self.load_pins(cx);
+            self.load_read_state(cx);
             return;
         }
         if !self.thread_id.is_empty() {
@@ -675,6 +691,7 @@ impl MessageView {
         if switching {
             self.cancel_reply(cx); // reset trả lời khi chuyển room
             self.clear_pins();
+            self.clear_read_state();
             self.pending_jump = None;
             // Reset autocomplete @/ cho room mới: ẩn popup, quên thành viên + mention cũ.
             self.hide_completer(cx);
@@ -701,6 +718,7 @@ impl MessageView {
         self.newer_gap = false;
         self.loading_newer = false;
         self.load_pins(cx);
+        self.load_read_state(cx);
         // Nạp SẴN thành viên/danh bạ để tô mention "@Tên" trong tin thành chip bấm được (không đợi gõ @).
         self.load_members_for_mention(cx);
 
@@ -853,7 +871,7 @@ impl MessageView {
         self.top_day = msgs.last().map(|m| day_key(m.ts)).unwrap_or_default();
         self.loaded = msgs;
         self.list_state.reset(self.items.len()); // canh đáy → hiện tin mới nhất
-        cx.notify();
+        self.update_read_marks(false, cx);
         // Đang chờ nhảy tới một tin (vd vừa mở thread từ nhắc hẹn) → thử tìm sau khi render xong.
         if self.pending_jump.is_some() {
             self.try_jump_to_pending(cx);
@@ -976,7 +994,12 @@ impl MessageView {
             self.list_state.splice(before..before, added);
             self.scroll_to_bottom();
         }
-        cx.notify();
+        self.update_read_marks(false, cx);
+        // Người kia vừa nhắn lại → rất có thể cũng vừa đọc tin của tôi.
+        if !self.is_mine(m) {
+            let conv = self.thread_id.clone();
+            self.seen_changed(&conv, cx);
+        }
     }
 
     /// Gộp ảnh realtime `m` vào dòng album cùng `group_layout_id` đang hiển thị. true = đã gộp.
@@ -1152,6 +1175,98 @@ impl MessageView {
     }
 
     // ---- tin ghim --------------------------------------------------------------------------
+
+    /// Đổi hội thoại → bỏ mọi dấu "đã đọc" của hội thoại cũ.
+    fn clear_read_state(&mut self) {
+        self.read_gen += 1;
+        self.read_state = ReadState::default();
+        self.read_mark = None;
+        self.sent_mark = None;
+        self.mark_readers = Default::default();
+    }
+
+    /// Hỏi máy chủ tin của tôi đã được đọc tới đâu.
+    fn load_read_state(&mut self, cx: &mut Context<Self>) {
+        self.read_gen += 1;
+        let generation = self.read_gen;
+        let (client, thread_id, ty) = (self.client.clone(), self.thread_id.clone(), self.ty);
+        ui::api(cx, move || client.read_state(&thread_id, ty), move |this, result, cx| {
+            if this.read_gen != generation {
+                return;
+            }
+            match result {
+                Ok(state) => {
+                    this.read_state = state;
+                    this.update_read_marks(true, cx);
+                }
+                Err(e) => log::warn!("đã đọc: {}", e.message),
+            }
+        });
+    }
+
+    /// Máy chủ báo có người vừa đọc tin của tôi trong `conv_id` (nhóm đông: dồn dập → gom lại rồi mới hỏi).
+    pub fn seen_changed(&mut self, conv_id: &str, cx: &mut Context<Self>) {
+        if conv_id.is_empty() || conv_id != self.thread_id {
+            return;
+        }
+        self.read_gen += 1;
+        let generation = self.read_gen;
+        ui::after(cx, Duration::from_millis(500), move |this, cx| {
+            if this.read_gen == generation {
+                this.load_read_state(cx);
+            }
+        });
+    }
+
+    /// Tính lại dòng nào mang dấu "Đã đọc" / "Đã gửi". `refresh` = hỏi lại danh sách người đọc dù tin không đổi.
+    fn update_read_marks(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        self.read_mark = None;
+        self.sent_mark = None;
+        let state = self.read_state;
+        // Đang xem đoạn cũ: tin cuối danh sách không phải tin mới nhất → không đánh dấu.
+        if state.supported && !self.newer_gap && !self.my_ids.contains(&self.thread_id) {
+            for item in self.items.iter().rev() {
+                let Item::Message(row) = item else { continue };
+                if row.recalled || row.undone || Self::is_system(row) || !self.is_mine(&row.msg) {
+                    continue;
+                }
+                if state.covers(&row.msg) {
+                    self.read_mark = Some(row.uid);
+                    break;
+                }
+                if self.sent_mark.is_none() {
+                    self.sent_mark = Some(row.uid);
+                }
+            }
+        }
+        cx.notify();
+        let marked = self.read_mark.and_then(|uid| self.row(uid)).map(|row| row.msg.clone());
+        let Some(msg) = marked.filter(|_| self.ty == ThreadType::Group) else { return };
+        if msg.msg_id == self.mark_readers.0 && !refresh {
+            return;
+        }
+        if msg.msg_id != self.mark_readers.0 {
+            self.mark_readers = (msg.msg_id.clone(), Vec::new());
+        }
+        let (client, thread_id, ty) = (self.client.clone(), self.thread_id.clone(), self.ty);
+        let id = msg.msg_id.clone();
+        ui::api(cx, move || client.readers(&thread_id, ty, &msg), move |this, result, cx| {
+            if let Ok((readers, _)) = result {
+                if this.mark_readers.0 == id {
+                    this.mark_readers.1 = readers;
+                    cx.notify();
+                }
+            }
+        });
+    }
+
+    /// Mở danh sách người đã đọc tin này.
+    pub(super) fn show_readers(&mut self, uid: u64, cx: &mut Context<Self>) {
+        let Some(msg) = self.row(uid).map(|row| row.msg.clone()) else { return };
+        let (client, thread_id, ty) = (self.client.clone(), self.thread_id.clone(), self.ty);
+        let dialog = cx.new(|cx| super::readers::ReadersDialog::new(client, thread_id, ty, msg, cx));
+        ui::open_modal(dialog, cx);
+    }
 
     fn clear_pins(&mut self) {
         self.pins_gen += 1; // bỏ kết quả đang chờ của hội thoại cũ
@@ -1438,7 +1553,7 @@ impl MessageView {
             }
             newer.append(&mut this.loaded);
             this.loaded = newer;
-            cx.notify();
+            this.update_read_marks(false, cx);
         });
     }
 
@@ -2180,6 +2295,12 @@ impl MessageView {
             self.add_attachments(paths.split(',').map(PathBuf::from).collect(), cx);
         } else if what == "plus" {
             self.plus_menu_open = true;
+        } else if let Some(text) = what.strip_prefix("type:") {
+            self.input.update(cx, |input, cx| input.set_text(text.replace("\\n", "\n"), cx));
+        } else if what == "readers" {
+            if let Some(uid) = self.read_mark {
+                self.show_readers(uid, cx);
+            }
         } else if what == "pins" {
             self.pins_open = true;
         } else if what == "pin-jump" {
@@ -2734,7 +2855,7 @@ impl MessageView {
         let cur = cur.min(text.len());
 
         // --- Lệnh: '/' ở ĐẦU input, con trỏ còn trong token lệnh (chưa có dấu cách) ---
-        if text.starts_with('/') && cur >= 1 && !text[..cur].contains(' ') {
+        if text.starts_with('/') && cur >= 1 && !text[..cur].contains(char::is_whitespace) {
             self.comp_mode = CompMode::Command;
             self.comp_start = Some(0);
             if !self.commands_loaded {

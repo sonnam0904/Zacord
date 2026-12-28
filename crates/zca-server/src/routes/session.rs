@@ -74,6 +74,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/:sessionId/reminder", post(create_reminder).put(edit_reminder).delete(remove_reminder))
         .route("/:sessionId/pinned-messages", get(list_pinned_messages))
         .route("/:sessionId/pin-message", post(pin_message))
+        .route("/:sessionId/read-state", get(read_state))
+        .route("/:sessionId/readers", get(list_readers))
         .route("/:sessionId/reminders", get(list_reminders))
         .route("/:sessionId/reminders/inbox", get(reminders_inbox))
         .route("/:sessionId/send-card", post(send_card))
@@ -273,20 +275,6 @@ async fn get_conversations(
             session_id.clone(), users, groups,
         );
     }
-
-    // Người nhắn riêng + nhóm gần đây: hỏi lại nền xem có đổi ảnh đại diện không.
-    let recent = |group: bool| -> Vec<String> {
-        conversations
-            .iter()
-            .filter(|c| (c.get("threadType").and_then(Value::as_i64).unwrap_or(0) == 1) == group)
-            .filter_map(|c| c.get("convId").and_then(Value::as_str).map(str::to_string))
-            .take(50)
-            .collect()
-    };
-    directory::refresh_stale(state.store.clone(), session.api.clone(), state.realtime.clone(), session_id.clone(), recent(false));
-    directory::refresh_stale_groups(
-        state.store.clone(), session.api.clone(), state.realtime.clone(), session_id.clone(), recent(true), false,
-    );
 
     ok(json!({ "conversations": conversations, "count": count }))
 }
@@ -525,8 +513,9 @@ async fn get_messages(
         );
     }
 
-    // Người có mặt trong đoạn tin đang mở: hỏi lại nền xem có đổi ảnh đại diện không.
-    if types.is_empty() {
+    // Vừa mở hội thoại (trang tin mới nhất): hỏi lại nền xem ai trong đó có đổi ảnh đại diện không — mỗi người / nhóm
+    // tối đa một lần mỗi 6 giờ. Cuộn tải thêm tin không hỏi.
+    if types.is_empty() && before_ts == 0 && has_newer.is_none() {
         let mut people: Vec<String> = Vec::new();
         for m in &messages {
             let from = m.get("fromId").and_then(Value::as_str).unwrap_or("");
@@ -2664,6 +2653,63 @@ async fn pin_message(
         }
         Err(e) => api_err(e),
     }
+}
+
+#[derive(Deserialize)]
+struct ReadersQuery {
+    #[serde(rename = "threadId")]
+    thread_id: Option<String>,
+    /// Thời điểm gửi (ms) của tin cần biết ai đã xem.
+    ts: Option<i64>,
+}
+
+/// `GET /:sessionId/read-state?threadId=` — tin của tôi đã được xem tới đâu: `{supported, maxTs}` (ms; 0 = chưa ai xem).
+async fn read_state(State(state): State<Arc<AppState>>, Path(session_id): Path<String>, Query(q): Query<ReadersQuery>) -> Response {
+    let session = match require_session(&state, &session_id).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let uid = session.api.get_context().uid.clone();
+    let conv = q.thread_id.unwrap_or_default();
+    let mine = state.store.user_id_aliases(&uid).await;
+    // Cloud của tôi: không có người xem khác.
+    if conv.is_empty() || mine.contains(&conv) {
+        return ok(json!({ "supported": false }));
+    }
+    ok(json!({ "supported": true, "maxTs": state.store.seen_upto(&uid, &conv, &mine) }))
+}
+
+/// `GET /:sessionId/readers?threadId=&ts=` — ai đã xem tin gửi lúc `ts`: `{readers: [{userId, name, avatar, at}]}`.
+async fn list_readers(State(state): State<Arc<AppState>>, Path(session_id): Path<String>, Query(q): Query<ReadersQuery>) -> Response {
+    let session = match require_session(&state, &session_id).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let uid = session.api.get_context().uid.clone();
+    let (conv, ts) = (q.thread_id.unwrap_or_default(), q.ts.unwrap_or(0));
+    let mine = state.store.user_id_aliases(&uid).await;
+    let mut readers: Vec<Value> = Vec::new();
+    let mut known: Vec<String> = Vec::new();
+    let mut unnamed = Vec::new();
+    for (id, at) in state.store.seen_readers(&uid, &conv, ts) {
+        // Một người có thể xuất hiện dưới cả id ngắn lẫn id dài.
+        let person = state.store.canonical_uid(&id).await;
+        if mine.contains(&id) || mine.contains(&person) || known.contains(&person) {
+            continue;
+        }
+        let (name, avatar) = state.store.resolve_profile(&id).await.unwrap_or_default();
+        if name.is_empty() {
+            unnamed.push(id.clone());
+        }
+        readers.push(json!({ "userId": id, "name": name, "avatar": avatar, "at": at }));
+        known.push(person);
+    }
+    if !unnamed.is_empty() {
+        directory::resolve_unknowns(
+            state.store.clone(), session.api.clone(), state.realtime.clone(), session_id.clone(), unnamed, Vec::new(),
+        );
+    }
+    ok(json!({ "readers": readers }))
 }
 
 /// `GET /:sessionId/reminders?threadId=&type=` — danh sách nhắc hẹn của MỘT hội thoại (đã chuẩn hoá).

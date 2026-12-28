@@ -1163,7 +1163,7 @@ impl MainWindow {
                 self.conv_list.update(cx, |list, cx| list.debug_open_menu(&sub, cx));
             }
             // picker:emoji|sticker|gif — mở bảng chọn; plus — menu [+]; pins — danh sách tin ghim; pin-jump — nhảy tới tin ghim cuối; attach:<path>,… — khay file chờ gửi.
-            other if other.starts_with("picker:") || other.starts_with("attach:") || other == "plus" || other == "pins" || other == "pin-jump" => {
+            other if other.starts_with("picker:") || other.starts_with("attach:") || other == "plus" || other == "pins" || other == "pin-jump" || other == "readers" || other.starts_with("type:") => {
                 let what = other.to_string();
                 self.chat.update(cx, |chat, cx| chat.debug_open(&what, cx));
             }
@@ -1317,6 +1317,7 @@ impl MainWindow {
             ServerEvent::PinnedMessagesChanged(conv_id) => {
                 self.chat.update(cx, |chat, cx| chat.pinned_changed(&conv_id, cx));
             }
+            ServerEvent::Seen(conv_id) => self.chat.update(cx, |chat, cx| chat.seen_changed(&conv_id, cx)),
             // Kho bảo mật đổi (ở đây hoặc thiết bị khác) → nạp lại danh sách ẩn.
             ServerEvent::SecureFolderChanged => self.reconcile_vault(cx),
             ServerEvent::Friendship { ids, is_friend } => {

@@ -555,6 +555,55 @@ async fn handle_event(
             false
         }
 
+        // Người khác đã xem tin: lưu lại + báo client vẽ dòng "Đã đọc".
+        ListenerEvent::Other { event, data } if event == "seen_messages" || event == "delivered_messages" => {
+            let str_of = |v: &Value, k: &str| value_to_str(v.get(k));
+            let mut items: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+            for e in data.as_array().into_iter().flatten() {
+                let group = str_of(e, "groupId");
+                let readers: Vec<String> = e
+                    .get("seenUids")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|u| value_to_str(Some(u))).filter(|u| !u.is_empty() && u != "0" && u != uid).collect())
+                    .unwrap_or_default();
+                // Nhóm, và mọi sự kiện "đã nhận", chỉ có nghĩa khi có tên người xem; chat riêng: người xem = người kia.
+                if readers.is_empty() && (event == "delivered_messages" || !group.is_empty()) {
+                    continue;
+                }
+                let conv = if group.is_empty() { str_of(e, "idTo") } else { group.clone() };
+                items.push((conv, vec![str_of(e, "msgId"), str_of(e, "realMsgId")], if group.is_empty() { Vec::new() } else { readers }));
+            }
+            if !items.is_empty() {
+                let (store, realtime) = (state.store.clone(), state.realtime.clone());
+                let (session_id, uid) = (session_id.to_string(), uid.to_string());
+                let at = now_ms();
+                tokio::spawn(async move {
+                    let mut convs: Vec<String> = Vec::new();
+                    for (conv, ids, readers) in items {
+                        let mut res = store.seen_add(&uid, &conv, &ids, &readers, at);
+                        // Người kia xem ngay khi vừa gửi: bản ghi tin của mình có thể chưa kịp lưu.
+                        if res.is_err() {
+                            sleep(Duration::from_millis(1500)).await;
+                            res = store.seen_add(&uid, &conv, &ids, &readers, at);
+                        }
+                        if let Ok(Some(conv)) = res {
+                            if !convs.contains(&conv) {
+                                convs.push(conv);
+                            }
+                        }
+                    }
+                    for conv in convs {
+                        let _ = realtime.send(crate::services::realtime::RealtimeEvent {
+                            session_id: session_id.clone(),
+                            event: "seen".to_string(),
+                            data: json!({ "convId": conv }),
+                        });
+                    }
+                });
+            }
+            false
+        }
+
         // Thu hồi tin: đánh dấu tin trong DB + báo client để đổi hiển thị thành "đã thu hồi".
         ListenerEvent::Other { event, data } if event == "undo" => {
             let conv_id = value_to_str(data.get("threadId"));

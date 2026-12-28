@@ -49,6 +49,7 @@ pub mod message_render;
 pub mod message_view;
 pub mod minimap;
 pub mod open_with;
+pub mod readers;
 pub mod reminders;
 pub mod secure_vault;
 pub mod settings_dialog;

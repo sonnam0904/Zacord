@@ -412,6 +412,30 @@ impl StickerPack {
     }
 }
 
+/// Một người đã đọc tin (`at` = lúc đọc, ms; 0 = không rõ).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reader {
+    pub id: String,
+    pub name: String,
+    pub avatar: String,
+    pub at: i64,
+}
+
+/// Tin của tôi trong một hội thoại đã được người khác đọc tới đâu. Lotus / Telegram: theo id tin; Zalo: theo thời điểm.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ReadState {
+    /// Hội thoại có khái niệm "đã đọc" (kênh phát tin, tin nhắn đã lưu… thì không).
+    pub supported: bool,
+    pub max_id: i64,
+    pub max_ts: i64,
+}
+
+impl ReadState {
+    pub fn covers(&self, m: &Message) -> bool {
+        self.supported && ((self.max_ts > 0 && m.ts <= self.max_ts) || m.msg_id.parse::<i64>().is_ok_and(|id| self.max_id > 0 && id <= self.max_id))
+    }
+}
+
 /// Một GIF từ kho tìm kiếm của Zalo: `url` = ảnh động gửi đi, `preview` = ảnh tĩnh xem trước.
 #[derive(Clone, Debug, Default)]
 pub struct GifInfo {

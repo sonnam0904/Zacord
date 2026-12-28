@@ -74,6 +74,35 @@ fn folder_icon(emoticon: &str) -> &'static str {
     }
 }
 
+/// Thêm / bỏ hội thoại `conv` trong một thư mục Telegram (sửa thẳng `dialogFilter…` máy chủ trả về, giữ nguyên mọi phần
+/// khác). `exclude` = bỏ mà hội thoại vẫn lọt vào nhờ LOẠI của thư mục → phải loại trừ đích danh.
+pub fn edit_folder(f: &mut Value, conv: &str, peer: Value, me: i64, member: bool, exclude: bool) -> Result<(), &'static str> {
+    let drop_from = |f: &mut Value, key: &str| {
+        if let Some(list) = f[key].as_array_mut() {
+            list.retain(|p| conv_of_input_peer(p, me).as_deref() != Some(conv));
+        }
+    };
+    let has = |f: &Value, key: &str| f[key].as_array().into_iter().flatten().any(|p| conv_of_input_peer(p, me).as_deref() == Some(conv));
+    if member {
+        drop_from(f, "exclude_peers");
+        if !has(f, "include_peers") && !has(f, "pinned_peers") {
+            f["include_peers"].as_array_mut().ok_or("thư mục này không cho thêm hội thoại")?.push(peer);
+        }
+        return Ok(());
+    }
+    drop_from(f, "include_peers");
+    drop_from(f, "pinned_peers");
+    if exclude && !has(f, "exclude_peers") {
+        f["exclude_peers"].as_array_mut().ok_or("thư mục này không cho loại trừ hội thoại")?.push(peer);
+    }
+    let empty = |key: &str| f[key].as_array().is_none_or(|l| l.is_empty());
+    let typed = ["contacts", "non_contacts", "groups", "broadcasts", "bots"].iter().any(|k| f[*k] == true);
+    if empty("include_peers") && empty("pinned_peers") && !typed {
+        return Err("đây là hội thoại cuối cùng — Telegram không cho để thư mục trống. Hãy xoá thư mục trong app Telegram");
+    }
+    Ok(())
+}
+
 /// `dialogFilter` / `dialogFilterChatlist` → thư mục của GUI. `dialogFilterDefault` ("Tất cả") → None.
 /// Loại hội thoại: contacts / non_contacts / groups như GUI sẵn có; thêm channels (kênh phát tin) và bots.
 pub fn folder_json(f: &Value, me: i64) -> Option<Value> {
@@ -624,6 +653,31 @@ mod tests {
         let v = folder_json(&shared, 1).unwrap();
         assert_eq!((v["id"].as_str(), v["icon"].as_str(), &v["include"], &v["color"]), (Some("tg-8"), Some("folder"), &json!(["-2"]), &json!(null)));
         assert_eq!(folder_json(&json!({"_": "dialogFilterDefault"}), 1), None);
+    }
+
+    #[test]
+    fn folder_members_are_edited_in_place() {
+        let user = |id: &str| json!({"_": "inputPeerUser", "user_id": id, "access_hash": "1"});
+        let base = json!({"_": "dialogFilter", "id": 5, "title": {"_": "textWithEntities", "text": "HCNS", "entities": []}, "emoticon": "💼", "color": 3,
+            "contacts": true, "exclude_muted": true, "pinned_peers": [user("9")], "include_peers": [user("7")], "exclude_peers": [user("8")]});
+        // Thêm: bỏ khỏi danh sách loại trừ, không thêm trùng; phần còn lại giữ nguyên và ghi lại được theo schema.
+        let mut f = base.clone();
+        edit_folder(&mut f, "8", user("8"), 1, true, false).unwrap();
+        edit_folder(&mut f, "8", user("8"), 1, true, false).unwrap();
+        edit_folder(&mut f, "9", user("9"), 1, true, false).unwrap();
+        assert_eq!((&f["include_peers"], &f["exclude_peers"]), (&json!([user("7"), user("8")]), &json!([])));
+        assert_eq!((&f["color"], &f["exclude_muted"], &f["title"]), (&base["color"], &base["exclude_muted"], &base["title"]));
+        assert!(crate::tl::encode(&json!({"_": "messages.updateDialogFilter", "id": 5, "filter": f})).is_ok());
+        // Bỏ: gỡ cả khi đang ghim; còn khớp theo loại thì loại trừ đích danh.
+        let mut f = base.clone();
+        edit_folder(&mut f, "9", user("9"), 1, false, true).unwrap();
+        assert_eq!((&f["pinned_peers"], &f["exclude_peers"]), (&json!([]), &json!([user("8"), user("9")])));
+        // Thư mục chia sẻ: không có danh sách loại trừ; không được để trống.
+        let mut shared = json!({"_": "dialogFilterChatlist", "id": 8, "title": {"_": "textWithEntities", "text": "RD", "entities": []},
+            "pinned_peers": [], "include_peers": [user("7"), {"_": "inputPeerSelf"}]});
+        edit_folder(&mut shared, "1", json!({"_": "inputPeerSelf"}), 1, false, false).unwrap();
+        assert!(crate::tl::encode(&json!({"_": "messages.updateDialogFilter", "id": 8, "filter": shared})).is_ok());
+        assert!(edit_folder(&mut shared, "7", user("7"), 1, false, false).is_err());
     }
 
     #[test]

@@ -156,21 +156,8 @@ pub async fn announce_groups(store: &Store, realtime: &RealtimeTx, session_id: &
     }
 }
 
-/// Đã tới lúc hỏi lại `key` (người: id dài; nhóm: "g" + id) chưa; tới rồi thì ghi nhận là vừa hỏi.
-fn take_due(key: &str) -> bool {
-    use std::time::Instant;
-    static CHECKED: std::sync::Mutex<Option<std::collections::HashMap<String, Instant>>> = std::sync::Mutex::new(None);
-    let mut guard = CHECKED.lock().unwrap();
-    let checked = guard.get_or_insert_with(Default::default);
-    let due = checked.get(key).is_none_or(|at| at.elapsed() >= PROFILE_TTL);
-    if due {
-        checked.insert(key.to_string(), Instant::now());
-    }
-    due
-}
-
 /// Như [`refresh_stale`] cho nhóm. Zalo chỉ cho hỏi từng nhóm → mỗi lượt tối đa 15 nhóm, giãn cách; phần còn lại để
-/// lượt sau. `now` = vừa có sự kiện đổi thông tin nhóm → hỏi ngay, bỏ qua `PROFILE_TTL`.
+/// lượt sau. `now` = vừa có sự kiện đổi thông tin nhóm → hỏi ngay, bỏ qua `PROFILE_TTL_MS`.
 pub fn refresh_stale_groups(store: Store, api: Arc<API>, realtime: RealtimeTx, session_id: String, ids: Vec<String>, now: bool) {
     tokio::spawn(async move {
         let mut asked = 0;
@@ -178,7 +165,7 @@ pub fn refresh_stale_groups(store: Store, api: Arc<API>, realtime: RealtimeTx, s
             if asked >= 15 {
                 break;
             }
-            if gid.is_empty() || !(take_due(&format!("g{gid}")) || now) {
+            if gid.is_empty() || !(store.take_avatar_check(&format!("g{gid}"), PROFILE_TTL_MS) || now) {
                 continue;
             }
             if asked > 0 {
@@ -198,9 +185,9 @@ pub fn refresh_stale_groups(store: Store, api: Arc<API>, realtime: RealtimeTx, s
 }
 
 /// Hỏi lại hồ sơ của một người / nhóm sau chừng này (Zalo không báo khi ai đó đổi ảnh đại diện).
-const PROFILE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const PROFILE_TTL_MS: i64 = 6 * 3600 * 1000;
 
-/// Hỏi lại NỀN ảnh + tên của những người đang hiện trên màn hình (mỗi người tối đa một lần mỗi `PROFILE_TTL`); ai đổi
+/// Hỏi lại NỀN ảnh + tên của những người đang hiện trên màn hình (mỗi người tối đa một lần mỗi `PROFILE_TTL_MS`); ai đổi
 /// thì báo client.
 pub fn refresh_stale(store: Store, api: Arc<API>, realtime: RealtimeTx, session_id: String, ids: Vec<String>) {
     tokio::spawn(async move {
@@ -211,7 +198,7 @@ pub fn refresh_stale(store: Store, api: Arc<API>, realtime: RealtimeTx, session_
             if long.len() <= 14 || due.len() >= 100 {
                 continue;
             }
-            if take_due(&long) {
+            if store.take_avatar_check(&long, PROFILE_TTL_MS) {
                 due.push(long);
             }
         }

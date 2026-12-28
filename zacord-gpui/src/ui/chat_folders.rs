@@ -175,11 +175,17 @@ impl ChatFolder {
             || (dm && !f.stranger && has(&self.types, "contacts"))
     }
 
+    /// Hội thoại thuộc thư mục (dấu ✓ ở menu): đang hiện trong thư mục, hoặc được chọn đích danh nhưng tạm ẩn vì đã đọc /
+    /// tắt âm.
+    pub fn has_member(&self, f: &ConvFacts) -> bool {
+        self.matches(f) || (self.include.iter().any(|x| x == f.id) && !self.exclude.iter().any(|x| x == f.id))
+    }
+
     /// Đưa hội thoại `f` vào (`member = true`) / ra khỏi thư mục, sao cho sau đó `matches(f) == member`.
     pub fn set_member(&mut self, f: &ConvFacts, member: bool) {
         if member {
             self.exclude.retain(|x| x != f.id);
-            if !self.matches(f) {
+            if !self.matches(f) && !self.include.iter().any(|x| x == f.id) {
                 self.include.push(f.id.to_string());
             }
         } else {
@@ -606,7 +612,7 @@ impl Render for FolderEditor {
             .child(div().flex_1().flex().flex_col().gap(px(6.)).child(ui::caption("Tên thư mục")).map(|d| {
                 if synced {
                     d.child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(folder.name.clone())))
-                        .child(Self::hint("Đồng bộ từ Telegram. Tên và hội thoại trong thư mục đổi trên app Telegram."))
+                        .child(Self::hint("Đồng bộ từ Telegram. Đổi tên thì làm trên app Telegram; thêm / bỏ hội thoại: chuột phải vào hội thoại đó."))
                 } else {
                     d.child(ui::input_box(&self.name))
                 }
