@@ -805,9 +805,19 @@ impl ZcaClient {
         self.post_json("group-members", json!({ "memberIds": member_ids }))
     }
 
-    /// POST /group/create {name, members:[...]}
-    pub fn create_group(&self, name: &str, members: &[String]) -> ApiResult<Value> {
-        self.post_json("group/create", json!({ "name": name, "members": members }))
+    /// POST /group/create {name, members:[...]} → (id nhóm mới, id những người không thêm được).
+    pub fn create_group(&self, name: &str, members: &[String]) -> ApiResult<(String, Vec<String>)> {
+        let o = self.post_json("group/create", json!({ "name": name, "members": members }))?;
+        let data = o.get("data").unwrap_or(&Value::Null);
+        let gid = jstr(data, "groupId");
+        if gid.is_empty() {
+            return Err(ApiError { message: "máy chủ không trả nhóm vừa tạo".into(), status: 0 });
+        }
+        let missing = jarr(data, "errorMembers")
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .collect();
+        Ok((gid, missing))
     }
 
     /// POST /group-member/add {groupId, memberIds:[...]}

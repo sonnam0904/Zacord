@@ -144,6 +144,13 @@ impl MessageView {
                     }
                 })),
             )
+            // Chat 1-1 → "Thêm vào nhóm": chọn nhóm để thêm người đang chat.
+            .when(has_thread && self.ty == ThreadType::User && !self.is_oa && !self.my_ids.contains(&self.thread_id), |d| {
+                d.child(
+                    ui::icon_button("hdr-add-to-group", "addgroup", "Thêm vào nhóm")
+                        .on_click(cx.listener(|this, _, _, cx| this.add_to_group_flow(cx))),
+                )
+            })
             // Nhóm → "Thêm thành viên" (dialog chọn bạn bè). Chat 1-1 → nút KẾT BẠN: đã là bạn thì tô
             // xanh (cùng màu nút ghim đang bật); bấm → mở hồ sơ (gửi/huỷ lời mời kết bạn ở đó). OA → ẩn.
             .map(|d| match self.ty {
@@ -1806,7 +1813,11 @@ impl MessageView {
             .absolute()
             .inset_0()
         });
+        // InteractiveText coi nút chuột nào cũng là "bấm" → ghi lại nút (pha capture, trước nó) để bỏ qua chuột phải.
+        // Cờ nằm ở view: mở menu làm vẽ lại tin trước khi nhả chuột.
+        let (press, right_press) = (self.text_right_press.clone(), self.text_right_press.clone());
         base.relative()
+            .capture_any_mouse_down(move |e, _, _| press.set(e.button == MouseButton::Right))
             .cursor(gpui::CursorStyle::IBeam)
             // Kéo chuột để bôi đen một phần tin (nhấp đúp = một từ, nhấp ba = cả tin).
             .on_mouse_down(
@@ -1818,7 +1829,7 @@ impl MessageView {
             )
             .child(InteractiveText::new(("msg-text", row.uid as usize), styled).on_click(
             ranges,
-            move |ix, _window: &mut Window, cx: &mut App| match actions.get(ix) {
+            move |ix, _window: &mut Window, cx: &mut App| match actions.get(ix).filter(|_| !right_press.get()) {
                 Some(Target::Profile(uid)) => {
                     let uid = uid.clone();
                     weak.update(cx, |_, cx| cx.emit(AppEvent::profile(uid))).ok();

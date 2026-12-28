@@ -325,6 +325,8 @@ pub struct MessageView {
 
     pub(super) menu: Option<MenuState>,
     pub(super) text_sel: Option<TextSel>,
+    /// Lần nhấn chuột gần nhất trên chữ của tin là chuột PHẢI (mở menu) → không coi là bấm link / @nhắc tên.
+    pub(super) text_right_press: std::rc::Rc<std::cell::Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -476,6 +478,7 @@ impl MessageView {
             send_error: None,
             menu: None,
             text_sel: None,
+            text_right_press: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -1971,6 +1974,71 @@ impl MessageView {
         ui::open_modal(dialog, cx);
     }
 
+    /// Nút "Thêm vào nhóm" ở chat 1-1: chọn một hay nhiều nhóm (bỏ nhóm người này đã ở trong, kênh phát tin) → thêm
+    /// người đang chat vào từng nhóm, báo kết quả dưới ô nhập.
+    pub(super) fn add_to_group_flow(&mut self, cx: &mut Context<Self>) {
+        if self.thread_id.is_empty() || self.ty != ThreadType::User {
+            return;
+        }
+        let (uid, name) = (self.thread_id.clone(), self.title.clone());
+        let (client, who) = (self.client.clone(), uid.clone());
+        let dialog = cx.new(|cx| {
+            PickListDialog::new(
+                "Thêm vào nhóm",
+                format!("Chọn nhóm để thêm {name}:"),
+                "Thêm",
+                "(Không còn nhóm nào để thêm)",
+                move || {
+                    // Lỗi lấy nhóm chung → vẫn liệt kê mọi nhóm.
+                    let joined: HashSet<String> = client
+                        .mutual_groups(&who)
+                        .map(|o| jarr(&o, "groups").iter().map(|g| jstr(g, "groupId")).collect())
+                        .unwrap_or_default();
+                    let convs = client.conversations().map_err(|e| format!("Lỗi tải danh sách nhóm: {e}"))?;
+                    Ok(convs
+                        .into_iter()
+                        .filter(|c| c.latest.thread_type == ThreadType::Group && !c.is_channel)
+                        .filter(|c| !c.latest.conv_id.is_empty() && !joined.contains(&c.latest.conv_id))
+                        // locord-server chỉ thêm người được vào nhóm thường, chưa vào siêu nhóm (-100…).
+                        .filter(|c| !(client.is_lotus() && c.latest.conv_id.starts_with("-100")))
+                        .map(|c| PickItem {
+                            label: match super::conversation_list::conv_alias(client.kind(), &c.latest.conv_id) {
+                                alias if !alias.is_empty() => alias,
+                                _ if c.name.is_empty() => c.latest.conv_id.clone(),
+                                _ => c.name,
+                            },
+                            avatar: c.avatar,
+                            id: c.latest.conv_id,
+                            ty: ThreadType::Group,
+                            checked: false,
+                        })
+                        .collect())
+                },
+                cx,
+            )
+        });
+        cx.subscribe(&dialog, move |this, _, result: &PickResult, cx| {
+            let groups: Vec<(String, String)> = result.0.iter().map(|i| (i.id.clone(), i.label.clone())).collect();
+            let (client, uid, name) = (this.client.clone(), uid.clone(), name.clone());
+            ui::api(
+                cx,
+                move || {
+                    let (mut ok, mut failed) = (Vec::new(), Vec::new());
+                    for (gid, label) in groups {
+                        match client.add_group_members(&gid, std::slice::from_ref(&uid)).map_err(|e| e.message).and_then(|o| add_refused(&o)) {
+                            Ok(()) => ok.push(label),
+                            Err(e) => failed.push(format!("{label} ({e})")),
+                        }
+                    }
+                    (ok, failed)
+                },
+                move |this, (ok, failed), cx| this.flash_notice(added_text(&name, &ok, &failed), cx),
+            );
+        })
+        .detach();
+        ui::open_modal(dialog, cx);
+    }
+
     // ---- hành động khác của menu -----------------------------------------------------------
 
     pub(super) fn copy_text(&mut self, uid: u64, cx: &mut Context<Self>) {
@@ -2297,6 +2365,8 @@ impl MessageView {
             self.plus_menu_open = true;
         } else if let Some(text) = what.strip_prefix("type:") {
             self.input.update(cx, |input, cx| input.set_text(text.replace("\\n", "\n"), cx));
+        } else if what == "addtogroup" {
+            self.add_to_group_flow(cx);
         } else if what == "readers" {
             if let Some(uid) = self.read_mark {
                 self.show_readers(uid, cx);
@@ -3067,4 +3137,32 @@ fn word_at(text: &str, ix: usize) -> (usize, usize) {
     let start = text[..ix].char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map_or(ix, |(i, _)| i);
     let end = text[ix..].char_indices().find(|(_, c)| !is_word(*c)).map_or(text.len(), |(i, _)| ix + i);
     (start, end)
+}
+
+/// Zalo trả 200 kể cả khi từ chối thêm: id người bị từ chối nằm ở `data.errorMemebers` (Zalo viết sai chính tả).
+fn add_refused(o: &Value) -> Result<(), String> {
+    match o.get("data").is_some_and(|d| !jarr(d, "errorMemebers").is_empty()) {
+        true => Err("không thêm được người này".into()),
+        false => Ok(()),
+    }
+}
+
+/// Câu báo kết quả "Thêm vào nhóm".
+fn added_text(name: &str, ok: &[String], failed: &[String]) -> String {
+    let done = (!ok.is_empty()).then(|| format!("Đã thêm {name} vào {}", ok.join(", ")));
+    let not = (!failed.is_empty()).then(|| format!("Không thêm được vào {}", failed.join("; ")));
+    done.into_iter().chain(not).collect::<Vec<_>>().join(". ")
+}
+
+#[cfg(test)]
+mod add_to_group_tests {
+    #[test]
+    fn reports_each_group() {
+        use serde_json::json;
+        assert!(super::add_refused(&json!({ "data": { "errorMemebers": ["7"] } })).is_err());
+        assert!(super::add_refused(&json!({ "data": { "errorMemebers": [] } })).is_ok());
+        assert!(super::add_refused(&json!({ "ok": true })).is_ok());
+        assert_eq!(super::added_text("An", &["A".into(), "B".into()], &[]), "Đã thêm An vào A, B");
+        assert_eq!(super::added_text("An", &["A".into()], &["C (lỗi)".into()]), "Đã thêm An vào A. Không thêm được vào C (lỗi)");
+    }
 }

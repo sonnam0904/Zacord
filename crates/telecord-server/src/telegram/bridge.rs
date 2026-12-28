@@ -2544,13 +2544,42 @@ impl Telegram {
         res["link"].as_str().filter(|l| !l.is_empty()).map(str::to_string).ok_or_else(|| err(400, "máy chủ không trả link mời"))
     }
 
+    /// Tạo nhóm thường (messages.createChat). Người chặn người lạ thêm vào nhóm nằm trong `missing_invitees` →
+    /// `errorMembers` (nhóm vẫn được tạo). Cùng khuôn trả về với zca-server.
+    fn create_group(&self, title: &str, users: &[i64]) -> Result<Value, RpcError> {
+        let title = title.trim();
+        if title.is_empty() || users.is_empty() {
+            return Err(err(400, "Cần tên nhóm và ít nhất một thành viên."));
+        }
+        let list: Vec<Value> = users.iter().map(|&u| self.input_user(u)).collect();
+        let res = self.call(json!({ "_": "messages.createChat", "users": list, "title": title })).map_err(|e| match e.message.as_str() {
+            "USERS_TOO_FEW" | "USER_PRIVACY_RESTRICTED" => err(403, "Những người đã chọn không cho phép thêm họ vào nhóm."),
+            "USER_RESTRICTED" | "PEER_FLOOD" => err(403, "Telegram đang tạm giới hạn tài khoản này tạo nhóm. Hãy thử lại sau."),
+            _ => e,
+        })?;
+        let (conv, missing) = convert::created_group(&res).ok_or_else(|| err(500, "máy chủ không trả nhóm vừa tạo"))?;
+        // Danh sách hội thoại đã đổi → lượt sau lấy lại.
+        self.cache.lock().unwrap().conv_at = 0;
+        self.on_update(&res["updates"], true);
+        Ok(json!({ "success": true, "data": { "groupId": conv, "errorMembers": missing } }))
+    }
+
+    /// Máy chủ báo thành công nhưng kèm người không cho phép bị thêm vào nhóm (`missing_invitees`) → câu lỗi từng người.
+    fn refused_invites(&self, res: &Value) -> Vec<String> {
+        let list = res["missing_invitees"].as_array().into_iter().flatten();
+        list.map(|m| format!("{} không cho phép người khác thêm vào nhóm", self.user_name(i64v(&m["user_id"])))).collect()
+    }
+
     fn add_members(&self, conv: &str, users: &[i64]) -> Result<Value, RpcError> {
         let mut errors = Vec::new();
         match parse_conv(conv) {
             Some(ConvRef::Chat(id)) => {
                 for &uid in users {
                     match self.call(json!({ "_": "messages.addChatUser", "chat_id": id, "user_id": self.input_user(uid), "fwd_limit": 100 })) {
-                        Ok(res) => self.on_update(&res["updates"], true),
+                        Ok(res) => {
+                            self.on_update(&res["updates"], true);
+                            errors.extend(self.refused_invites(&res));
+                        }
                         Err(e) => errors.push(format!("{}: {}", self.user_name(uid), e.message)),
                     }
                 }
@@ -2558,7 +2587,10 @@ impl Telegram {
             Some(ConvRef::Channel(id)) => {
                 let list: Vec<Value> = users.iter().map(|&u| self.input_user(u)).collect();
                 match self.call(json!({ "_": "channels.inviteToChannel", "channel": self.input_channel(id).ok_or_else(unknown_conv)?, "users": list })) {
-                    Ok(res) => self.on_update(&res["updates"], true),
+                    Ok(res) => {
+                        self.on_update(&res["updates"], true);
+                        errors = self.refused_invites(&res);
+                    }
                     Err(e) => errors = users.iter().map(|&u| format!("{}: {}", self.user_name(u), e.message)).collect(),
                 }
             }
@@ -3087,6 +3119,10 @@ impl Telegram {
             ("POST", ["session", _, "group-member", "add"]) => {
                 let ids: Vec<i64> = b["memberIds"].as_array().into_iter().flatten().map(i64v).collect();
                 reply(self.add_members(s(b, "groupId"), &ids))
+            }
+            ("POST", ["session", _, "group", "create"]) => {
+                let ids: Vec<i64> = b["members"].as_array().into_iter().flatten().map(i64v).filter(|id| *id != 0).collect();
+                reply(self.create_group(s(b, "name"), &ids))
             }
             ("POST", ["session", _, "group", "leave"]) => reply(self.leave_group(s(b, "groupId"))),
             ("POST", ["session", _, "group", "name"]) => reply(self.rename_group(s(b, "groupId"), s(b, "name"))),

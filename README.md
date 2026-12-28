@@ -204,6 +204,8 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
 | Chuyển giữa Zalo, Lotus và Telegram | Bấm avatar tài khoản trên cột trái, hoặc bật **chia đôi màn hình** |
 | Xem hội thoại trong Kho bảo mật (Lotus) | Bấm **Kho bảo mật** dưới *Bạn bè* → nhập mã khoá 6 số của Lotus |
 | Ẩn một hội thoại vào Kho bảo mật | Chuột phải vào hội thoại → **Ẩn vào kho bảo mật** |
+| Tạo nhóm mới (cả ba kênh) | Bấm **Tạo nhóm** cạnh **Bạn bè** → đặt tên, chọn người |
+| Thêm người đang chat vào nhóm (cả ba kênh) | Bấm nút **Thêm vào nhóm** cạnh nút ghim ở đầu khung chat → chọn nhóm |
 | Sao chép link mời vào nhóm (Lotus) | Mở khung thông tin nhóm → **Sao chép link mời** (dưới mục *Thành viên*) |
 | Đồng bộ tin nhắn cũ từ điện thoại (Zalo) | **Cài đặt** (⚙ góc dưới) → **Dữ liệu** → *Đồng bộ tin nhắn cũ*, rồi xác nhận trên điện thoại |
 | Hẹn giờ gửi một tin | Bấm **＋** cạnh ô nhập → **Lên Lịch Tin Nhắn** → chọn thời điểm (xem lại ở **Hộp thư đến → Đã lên lịch**) |

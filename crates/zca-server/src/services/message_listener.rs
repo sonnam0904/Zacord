@@ -235,7 +235,7 @@ fn oldest_of_page(messages: &[Value]) -> (String, i64) {
 /// Handle a single event. Returns `true` when the forwarding loop should terminate.
 /// Lưu một envelope tin (shape listener: {type, threadId, data:{…}}) vào SQLite rồi đẩy realtime
 /// "message" cho client SSE — cùng shape chuẩn hoá với GET /messages.
-async fn persist_and_publish(state: &Arc<AppState>, uid: &str, session_id: &str, msg: Value) {
+pub(crate) async fn persist_and_publish(state: &Arc<AppState>, uid: &str, session_id: &str, msg: Value) {
     state
         .store
         .upsert_zalo_messages(uid, session_id, std::slice::from_ref(&msg), false)

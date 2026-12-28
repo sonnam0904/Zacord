@@ -400,6 +400,15 @@ mod tests {
     }
 
     #[test]
+    fn create_chat_layout() {
+        let q = super::create_chat_query("abc", &[(7, 9)]);
+        let words: [u32; 7] = [0x09cb126e, super::VECTOR, 1, 0xd8292816, 7, 9, 0];
+        let mut want: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        want.extend([3, b'a', b'b', b'c']);
+        assert_eq!(q, want);
+    }
+
+    #[test]
     fn read_participants_any_element_size() {
         let vector = |words: &[u32], n: u32| -> Vec<u8> {
             [super::VECTOR, n].iter().chain(words).flat_map(|w| w.to_le_bytes()).collect()
@@ -1035,6 +1044,35 @@ impl Lotus {
             return Err(RpcError { code: 400, message: errors.join("; ") });
         }
         Ok(json!({ "ok": true, "errors": errors }))
+    }
+
+    /// Tạo nhóm thường (messages.createChat). Cùng khuôn trả về với zca-server.
+    fn create_group(&self, title: &str, users: &[i64]) -> Result<Value, RpcError> {
+        let title = title.trim();
+        if title.is_empty() || users.is_empty() {
+            return Err(RpcError { code: 400, message: "Cần tên nhóm và ít nhất một thành viên.".into() });
+        }
+        let people: Vec<(i64, i64)> = {
+            let c = self.cache.lock().unwrap();
+            users.iter().map(|&u| (u, c.users.get(&u).map(|x| i64v(&x["access_hash"])).unwrap_or(0))).collect()
+        };
+        let res = self.call(&create_chat_query(title, &people))?;
+        // Bản mới bọc trong messages.invitedUsers { updates, … }, bản thường trả thẳng Updates.
+        let updates = if res["updates"].is_object() { &res["updates"] } else { &res };
+        let conv = updates["chats"].as_array().into_iter().flatten().find_map(|c| match c["_"].as_str()? {
+            "chat" => Some(format!("-{}", i64v(&c["id"]))),
+            "channel" => Some(format!("-100{}", i64v(&c["id"]))),
+            _ => None,
+        });
+        {
+            // Danh sách hội thoại đã đổi → lượt sau lấy lại từ đầu.
+            let mut c = self.cache.lock().unwrap();
+            c.conv_at = 0;
+            c.full_at = 0;
+        }
+        self.on_update(updates);
+        let conv = conv.ok_or_else(|| RpcError { code: 500, message: "máy chủ không trả nhóm vừa tạo".into() })?;
+        Ok(json!({ "success": true, "data": { "groupId": conv, "errorMembers": [] } }))
     }
 
     /// Rời nhóm / convo (messages.deleteChatUser với chính mình; siêu nhóm: channels.leaveChannel).
@@ -3287,6 +3325,13 @@ impl Lotus {
                     Err(e) => fail(e),
                 }
             }
+            ("POST", ["session", _, "group", "create"]) => {
+                let ids: Vec<i64> = req.body["members"].as_array().into_iter().flatten().map(i64v).filter(|id| *id != 0).collect();
+                match self.create_group(s(&req.body, "name"), &ids) {
+                    Ok(v) => respond(&stream, "200 OK", &v),
+                    Err(e) => fail(e),
+                }
+            }
             ("POST", ["session", _, "group", "leave"]) => match self.leave_group(s(&req.body, "groupId")) {
                 Ok(v) => respond(&stream, "200 OK", &v),
                 Err(e) => fail(e),
@@ -3749,6 +3794,17 @@ fn gif_item(href: &str, w: &Value, h: &Value) -> Value {
     let path = href.split(['?', '#']).next().unwrap_or(href).to_ascii_lowercase();
     let name = if path.ends_with(".mp4") { "animation.mp4" } else { "animation.gif" };
     json!({ "url": href, "name": name, "animation": true, "width": w, "height": h })
+}
+
+/// messages.createChat#09cb126e users:Vector<InputUser> title:string — `people` = (id, access_hash).
+fn create_chat_query(title: &str, people: &[(i64, i64)]) -> Vec<u8> {
+    let mut w = Writer::new(0x09cb126e);
+    w.u32(VECTOR).i32(people.len() as i32);
+    for (id, hash) in people {
+        w.u32(0xd8292816).i32(*id as i32).i64(*hash);
+    }
+    w.string(title);
+    w.finish()
 }
 
 fn parse_conv(conv: &str) -> Option<ConvRef> {

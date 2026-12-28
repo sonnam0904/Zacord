@@ -28,6 +28,7 @@ pub mod banner;
 pub mod audio_player;
 pub mod completion_popup;
 pub mod contacts;
+pub mod create_group;
 pub mod chat_folders;
 pub mod clip_popup;
 pub mod calendar;

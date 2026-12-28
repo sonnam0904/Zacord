@@ -7294,7 +7294,7 @@ dependencies = [
 
 [[package]]
 name = "zacord-gpui"
-version = "0.9.11"
+version = "0.9.13"
 dependencies = [
  "anyhow",
  "base64",

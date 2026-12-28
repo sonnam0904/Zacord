@@ -140,7 +140,7 @@ fn demo_state() -> State {
         conv("2001", false, "Hoàng Anh", &[]),
         conv("9001", true, "Nhóm Locord · thử nghiệm", &all),
         conv("2002", false, "Thẩm Phương Trang", &[]),
-        conv("9002", true, "Lotus Chat · Kỹ thuật", &all[..5]),
+        conv("9002", true, "Lotus Chat · Kỹ thuật", &all[..3]),
         conv("2003", false, "Ngô Thanh Tâm", &[]),
     ];
     let now = now_ms();
@@ -422,6 +422,28 @@ fn route(stream: &TcpStream, state: &Shared, req: &Request, rest: &[&str], q: &d
             }),
             None => json!({}),
         },
+        // Demo: người có số cuối 7 ("Kim Duyên") từ chối bị thêm vào nhóm → thử được cảnh báo ở GUI.
+        ("POST", ["group", "create"]) => {
+            let ids: Vec<String> = b["members"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+            let (refused, joined): (Vec<String>, Vec<String>) = ids.into_iter().partition(|id| id.ends_with('7'));
+            let id = format!("{}", 9000 + st.convs.len() + 1);
+            let members = std::iter::once(ME.to_string()).chain(joined).collect();
+            let name = s(b, "name").to_string();
+            st.convs.push(Conv { id: id.clone(), group: true, name: name.clone(), members, messages: vec![], unread: 0, last_read_ts: now_ms() });
+            if let Some(msg) = st.push(&id, ME, &format!("Bạn đã tạo nhóm “{name}”"), now_ms()) {
+                st.broadcast("message", &msg);
+            }
+            json!({ "success": true, "data": { "groupId": id, "errorMembers": refused } })
+        }
+        ("POST", ["group-member", "add"]) => {
+            let ids: Vec<String> = b["memberIds"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+            if let Some(c) = st.convs.iter_mut().find(|c| c.id == s(b, "groupId") && c.group) {
+                c.members.extend(ids);
+            }
+            json!({ "ok": true })
+        }
+        ("GET", ["mutual-groups", uid]) => json!({ "groups": st.convs.iter().filter(|c| c.group && c.members.iter().any(|m| m == uid))
+            .map(|c| json!({ "groupId": c.id, "name": c.name, "avatar": "" })).collect::<Vec<_>>() }),
         ("POST", ["user-info"]) => profile(&st, s(b, "userId")),
         ("POST", ["group-members"]) => {
             let ids: Vec<String> = b["memberIds"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();

@@ -22,6 +22,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Duration;
 
 use zca::login_qr::{QrCallback, QrEvent};
+use zca::API;
 
 use crate::error::{bad_request, internal, not_found, zca_error_code};
 use crate::services::directory;
@@ -1121,19 +1122,55 @@ async fn create_group(
         "avatarSource": b.get("avatarSource"),
     });
     match session.api.create_group(payload).await {
-        Ok(result) => ok(json!({
-            "success": true,
-            "message": "Group created successfully",
-            "data": {
-                "groupType": result.get("groupType"),
-                "sucessMembers": result.get("sucessMembers"),
-                "groupId": result.get("groupId"),
-                "errorMembers": result.get("errorMembers"),
-                "error_data": result.get("error_data"),
+        Ok(result) => {
+            let group_id = match result.get("groupId") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Number(n)) => n.to_string(),
+                _ => String::new(),
+            };
+            if !group_id.is_empty() {
+                note_created_group(&state, &session.api, &session_id, &group_id, &name).await;
             }
-        })),
+            ok(json!({
+                "success": true,
+                "message": "Group created successfully",
+                "data": {
+                    "groupType": result.get("groupType"),
+                    "sucessMembers": result.get("sucessMembers"),
+                    "groupId": group_id,
+                    "errorMembers": result.get("errorMembers"),
+                    "error_data": result.get("error_data"),
+                }
+            }))
+        }
         Err(e) => api_err(e),
     }
+}
+
+/// Nhóm vừa tạo chưa có tin nào, mà danh sách hội thoại dựng từ tin đã lưu → lưu tên nhóm + một dòng hệ thống
+/// "Bạn đã tạo nhóm" để nhóm hiện ngay, rồi hỏi nền thông tin đầy đủ (ảnh, thành viên).
+async fn note_created_group(state: &Arc<AppState>, api: &Arc<API>, session_id: &str, group_id: &str, name: &str) {
+    let uid = api.get_context().uid.clone();
+    let ts = chrono::Utc::now().timestamp_millis();
+    state.store.upsert_group(group_id, name, "", None).await;
+    let msg = json!({
+        "type": 1,
+        "threadId": group_id,
+        "isSelf": true,
+        "data": {
+            "msgId": "",
+            "cliMsgId": format!("gevt-create-{group_id}"),
+            "msgType": "group.event",
+            "uidFrom": uid,
+            "idTo": group_id,
+            "ts": ts,
+            "content": format!("Bạn đã tạo nhóm “{name}”"),
+        },
+    });
+    crate::services::message_listener::persist_and_publish(state, &uid, session_id, msg).await;
+    directory::refresh_stale_groups(
+        state.store.clone(), api.clone(), state.realtime.clone(), session_id.to_string(), vec![group_id.to_string()], true,
+    );
 }
 
 async fn add_user_to_group(

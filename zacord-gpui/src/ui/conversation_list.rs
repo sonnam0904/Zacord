@@ -44,6 +44,8 @@ pub enum ConvListEvent {
     },
     /// Bấm "Bạn bè" (mở màn danh bạ).
     FriendsRequested,
+    /// Bấm "Tạo nhóm".
+    CreateGroupRequested,
     /// Bấm bánh răng → mở popup Cài đặt.
     SettingsRequested,
     /// Có hội thoại mới chưa rõ tên/avatar → xin tải lại /conversations (debounce ở MainWindow).
@@ -1996,6 +1998,27 @@ impl ConversationList {
 }
 
 impl ConversationList {
+    /// Một nút nửa hàng ở đầu sidebar (icon + chữ).
+    fn top_button(id: &'static str, icon: &str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .px(px(6.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(6.))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(theme::TEXT_MUTED))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT)))
+            .child(icons::icon(icon, 18.0, theme::TEXT_MUTED))
+            .child(div().min_w_0().truncate().child(label))
+    }
+
     /// Mục "Kho bảo mật" dưới "Bạn bè": ổ khoá + số hội thoại trong kho; đang mở → nổi bật, bấm để khoá.
     fn render_vault_entry(&self, cx: &mut Context<Self>) -> AnyElement {
         let (open, count) = (self.vault.open, self.vault.hidden.len());
@@ -2080,27 +2103,22 @@ impl Render for ConversationList {
                     .child(self.client.kind().service_name())
                     .child(icons::icon("chevron-down", 14.0, theme::TEXT_BRIGHT)),
             )
-            // Nút "Bạn bè" (mở danh bạ).
+            // Hai nút chia đôi: "Bạn bè" (mở danh bạ) bên trái, "Tạo nhóm" bên phải.
             .child(
                 div()
-                    .id("friends")
+                    .flex()
                     .flex_none()
+                    .gap(px(4.))
                     .mx(px(8.))
                     .mt(px(4.))
-                    .px(px(8.))
-                    .py(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .rounded(px(6.))
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT)))
-                    .child(icons::icon("members", 22.0, theme::TEXT_MUTED))
-                    .child("Bạn bè")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ConvListEvent::FriendsRequested))),
+                    .child(
+                        Self::top_button("friends", "members", "Bạn bè")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ConvListEvent::FriendsRequested))),
+                    )
+                    .child(
+                        Self::top_button("create-group", "addmember", "Tạo nhóm")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ConvListEvent::CreateGroupRequested))),
+                    ),
             )
             .when(self.client.is_lotus(), |d| d.child(self.render_vault_entry(cx)))
             // Nhãn category.

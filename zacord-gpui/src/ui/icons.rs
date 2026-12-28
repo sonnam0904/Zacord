@@ -34,6 +34,8 @@ const ICONS: &[(&str, &str)] = &[
     ("search", r#"<g fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15 L20 20"/></g>"#),
     ("addmember", r#"<circle cx="9" cy="7.5" r="4"/><path d="M1.5 20c0-3.3 3.3-6 7.5-6 1.7 0 3.2.4 4.4 1.2V20z"/><path d="M18 9h2.2v3H23v2.2h-2.8v3H18v-3h-2.8V12H18z"/>"#),
     ("members", r#"<circle cx="9" cy="8" r="3.7"/><path d="M2.5 19.5c0-3 2.9-5.5 6.5-5.5s6.5 2.5 6.5 5.5z"/><circle cx="16.8" cy="8.6" r="3"/><path d="M17.4 19.5c0-2-.8-3.8-2.2-5.1.5-.1 1-.2 1.6-.2 3 0 5.4 2.3 5.4 5.3z"/>"#),
+    // Hai người + dấu cộng: thêm người đang chat vào một nhóm (khác "addmember" = kết bạn / thêm thành viên).
+    ("addgroup", r#"<g transform="translate(-1 3.4) scale(0.85)"><circle cx="9" cy="8" r="3.7"/><path d="M2.5 19.5c0-3 2.9-5.5 6.5-5.5s6.5 2.5 6.5 5.5z"/><circle cx="16.8" cy="8.6" r="3"/><path d="M17.4 19.5c0-2-.8-3.8-2.2-5.1.5-.1 1-.2 1.6-.2 3 0 5.4 2.3 5.4 5.3z"/></g><path d="M18 1h2.2v3H23v2.2h-2.8v3H18v-3h-2.8V4H18z"/>"#),
     ("inbox", r#"<path fill-rule="evenodd" d="M5.4 4h13.2l3.4 9.2V18a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4.8zm1.4 2.2L4.4 13H9a3 3 0 0 0 6 0h4.6l-2.4-6.8z"/>"#),
     ("close", r#"<g fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6 L18 18"/><path d="M18 6 L6 18"/></g>"#),
     ("block", r#"<g fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M6 6 L18 18"/></g>"#),

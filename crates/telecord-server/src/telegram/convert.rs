@@ -613,9 +613,30 @@ pub fn reaction_emoji(code: &str) -> Option<String> {
     (!code.is_empty() && !code.is_ascii()).then(|| bare(code))
 }
 
+/// Kết quả messages.createChat (`messages.invitedUsers`) → (convId nhóm mới, id những người không thêm được).
+pub fn created_group(res: &Value) -> Option<(String, Vec<String>)> {
+    let conv = res["updates"]["chats"].as_array()?.iter().find_map(|c| match c["_"].as_str()? {
+        "chat" => Some(format!("-{}", i64v(&c["id"]))),
+        "channel" => Some(format!("-100{}", i64v(&c["id"]))),
+        _ => None,
+    })?;
+    let missing = res["missing_invitees"].as_array().into_iter().flatten().map(|m| i64v(&m["user_id"]).to_string()).collect();
+    Some((conv, missing))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn created_group_id_and_missing_people() {
+        use serde_json::json;
+        let res = json!({ "_": "messages.invitedUsers",
+            "updates": { "_": "updates", "chats": [{ "_": "chat", "id": "77", "title": "A" }], "updates": [] },
+            "missing_invitees": [{ "_": "missingInvitee", "user_id": "9" }] });
+        assert_eq!(super::created_group(&res), Some(("-77".into(), vec!["9".into()])));
+        assert_eq!(super::created_group(&json!({ "updates": { "chats": [] } })), None);
+    }
 
     const BASE: &str = "http://127.0.0.1:1";
 

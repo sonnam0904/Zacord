@@ -38,6 +38,7 @@ use crate::ui::FlyTarget;
 use crate::ui::audio_player::{self, AudioPlayer};
 use crate::ui::chat_folders::{FolderEdit, FolderEditor};
 use crate::ui::contacts::ContactsDialog;
+use crate::ui::create_group::CreateGroupDialog;
 use crate::ui::conversation_list::{ConvListEvent, ConversationList};
 use crate::ui::file_viewer::FileViewer;
 use crate::ui::global_search::{GlobalSearch, GlobalSearchEvent};
@@ -1068,6 +1069,14 @@ impl MainWindow {
         match what {
             "settings" => self.on_conv_list_event(self.conv_list.clone(), &ConvListEvent::SettingsRequested, cx),
             "contacts" => self.on_conv_list_event(self.conv_list.clone(), &ConvListEvent::FriendsRequested, cx),
+            // `newgroup` = mở hộp tạo nhóm, `newgroup:<n>` = chọn n người đầu danh bạ rồi tạo luôn.
+            "newgroup" => self.on_conv_list_event(self.conv_list.clone(), &ConvListEvent::CreateGroupRequested, cx),
+            w if w.starts_with("newgroup:") => {
+                let n = w["newgroup:".len()..].parse().unwrap_or(0);
+                let dialog = cx.new(|cx| CreateGroupDialog::new(self.client.clone(), cx));
+                self.push_modal(dialog.clone(), cx);
+                self.after_for(cx, Duration::from_secs(1), move |_, cx| dialog.update(cx, |d, cx| d.debug_create(n, cx)));
+            }
             // `folder` = tạo thư mục mới, `folder:<id>` = sửa thư mục.
             w if w == "folder" || w.starts_with("folder:") => {
                 let id = w.strip_prefix("folder:").map(str::to_string);
@@ -1163,7 +1172,7 @@ impl MainWindow {
                 self.conv_list.update(cx, |list, cx| list.debug_open_menu(&sub, cx));
             }
             // picker:emoji|sticker|gif — mở bảng chọn; plus — menu [+]; pins — danh sách tin ghim; pin-jump — nhảy tới tin ghim cuối; attach:<path>,… — khay file chờ gửi.
-            other if other.starts_with("picker:") || other.starts_with("attach:") || other == "plus" || other == "pins" || other == "pin-jump" || other == "readers" || other.starts_with("type:") => {
+            other if other.starts_with("picker:") || other.starts_with("attach:") || other == "plus" || other == "pins" || other == "pin-jump" || other == "readers" || other == "addtogroup" || other.starts_with("type:") => {
                 let what = other.to_string();
                 self.chat.update(cx, |chat, cx| chat.debug_open(&what, cx));
             }
@@ -1415,6 +1424,11 @@ impl MainWindow {
             // "Bạn bè" → mở danh bạ; chọn một người → mở DM.
             ConvListEvent::FriendsRequested => {
                 let dialog = cx.new(|cx| ContactsDialog::new(self.client.clone(), cx));
+                self.push_modal(dialog, cx);
+            }
+            // "Tạo nhóm" → đặt tên + chọn người; tạo xong mở luôn nhóm.
+            ConvListEvent::CreateGroupRequested => {
+                let dialog = cx.new(|cx| CreateGroupDialog::new(self.client.clone(), cx));
                 self.push_modal(dialog, cx);
             }
             // Bánh răng → mở popup Cài đặt (mục "Dữ liệu" có đồng bộ tin cũ từ điện thoại).
