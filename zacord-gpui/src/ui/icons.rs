@@ -40,6 +40,7 @@ const ICONS: &[(&str, &str)] = &[
     ("close", r#"<g fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6 L18 18"/><path d="M18 6 L6 18"/></g>"#),
     ("block", r#"<g fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M6 6 L18 18"/></g>"#),
     ("check", r#"<g fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 L10 17.5 L19 7"/></g>"#),
+    ("select", r#"<g fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><path d="M8 12.2 L11 15.2 L16.2 9.2"/></g>"#),
     ("plus", r#"<g fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5 L12 19"/><path d="M5 12 L19 12"/></g>"#),
     // Đám mây có dấu ✓ khoét rỗng (evenodd) — "đã lưu về máy", kiểu Google Photos.
     ("cloud-done", r#"<path fill-rule="evenodd" d="M6.5 19.5a4.5 4.5 0 0 1-.9-8.9 6.5 6.5 0 0 1 12.6-1.6A5.3 5.3 0 0 1 17.7 19.5zM10.4 17.1l-3.2-3.2 1.4-1.4 1.8 1.8 4.8-4.8 1.4 1.4z"/>"#),

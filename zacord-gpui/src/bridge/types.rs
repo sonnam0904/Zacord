@@ -158,6 +158,8 @@ pub struct Message {
     pub links: Vec<(String, String, usize)>,
     /// Tin ghim: tôi ghim riêng cho mình (server báo `pinOnlyMe`, hoặc ghim riêng lưu trên máy — `ui::local_pins`).
     pub pin_only_me: bool,
+    /// Tin đã được người gửi sửa (Lotus / Telegram).
+    pub edited: bool,
 }
 
 impl Message {
@@ -212,6 +214,7 @@ impl Message {
                 .filter(|(t, u, _)| !t.is_empty() && !u.is_empty())
                 .collect(),
             pin_only_me: jbool(o, "pinOnlyMe"),
+            edited: jbool(o, "edited"),
         }
     }
 
@@ -284,6 +287,8 @@ pub struct StickerInfo {
     /// `frame_ms == 0` = sticker tĩnh.
     pub sprite_url: String,
     pub frame_ms: u32,
+    /// Sticker động của Lotus / Telegram: tệp gốc (.tgs Lottie hoặc .webm). "" = không động.
+    pub anim_url: String,
 }
 
 impl StickerInfo {
@@ -307,7 +312,7 @@ impl StickerInfo {
         } else {
             0
         };
-        StickerInfo { id, cate_id: jnum_str(o, "cateId"), r#type: jnum_str(o, "type"), url, sprite_url, frame_ms }
+        StickerInfo { id, cate_id: jnum_str(o, "cateId"), r#type: jnum_str(o, "type"), url, sprite_url, frame_ms, anim_url: jstr(o, "animUrl") }
     }
 }
 

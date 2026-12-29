@@ -203,6 +203,22 @@ fn err(code: i32, message: impl Into<String>) -> RpcError {
     RpcError::new(code, message)
 }
 
+/// "<id bộ>:<access_hash>" (mã bộ sticker trao đổi với GUI).
+fn parse_set(s: &str) -> Option<(i64, i64)> {
+    let (id, hash) = s.split_once(':')?;
+    Some((id.parse().ok()?, hash.parse().ok()?)).filter(|s: &(i64, i64)| s.0 != 0)
+}
+
+fn unique_by_id(list: Vec<Value>, max: usize) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    list.into_iter().filter(|v| seen.insert(v["id"].to_string())).take(max).collect()
+}
+
+fn forward_query(from: Value, ids: &[i64], to: Value) -> Value {
+    let random: Vec<String> = ids.iter().map(|_| random_id()).collect();
+    json!({ "_": "messages.forwardMessages", "from_peer": from, "id": ids, "random_id": random, "to_peer": to })
+}
+
 fn unknown_conv() -> RpcError {
     err(404, "không rõ hội thoại")
 }
@@ -947,9 +963,10 @@ impl Telegram {
         }
         match kind {
             "updateNewMessage" | "updateNewChannelMessage" => self.emit_message(&u["message"]),
-            // Sửa tin: GUI chưa có sự kiện sửa → chỉ cập nhật tóm tắt (khối trích dẫn) và cảm xúc.
+            // Máy chủ báo "sửa" cả khi chỉ đổi cảm xúc / xem trước link → gửi nguyên tin, GUI vẽ lại tại chỗ.
             "updateEditMessage" | "updateEditChannelMessage" => {
                 if let Some(j) = self.message_json(&u["message"]) {
+                    self.broadcast("edited", &j);
                     self.broadcast("reaction", &json!({ "convId": j["convId"], "msgId": j["msgId"], "cliMsgId": j["cliMsgId"], "reactions": j["reactions"] }));
                 }
             }
@@ -2140,6 +2157,37 @@ impl Telegram {
         Ok(self.emit_sent(conv, text, &res))
     }
 
+    /// Sửa chữ của tin mình đã gửi (messages.editMessage).
+    fn edit_message(&self, conv: &str, id: i64, text: &str, mentions: &Value) -> Result<Value, RpcError> {
+        if id <= 0 || text.trim().is_empty() {
+            return Err(err(400, "thiếu tin cần sửa hoặc nội dung mới"));
+        }
+        let peer = self.input_peer(conv).ok_or_else(unknown_conv)?;
+        let mut q = json!({ "_": "messages.editMessage", "peer": peer, "id": id, "message": text });
+        let entities = self.mention_entities(mentions);
+        if !entities.is_empty() {
+            q["entities"] = json!(entities);
+        }
+        match self.call(q) {
+            Ok(res) => self.on_update(&res, true),
+            Err(e) if e.message.contains("MESSAGE_NOT_MODIFIED") => {}
+            Err(e) => return Err(e),
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Chuyển tiếp các tin (messages.forwardMessages): máy chủ chép nguyên tin, kể cả ảnh / tệp, và ghi nguồn.
+    fn forward_messages(&self, from: &str, ids: &[i64], to: &str) -> Result<(), RpcError> {
+        if ids.is_empty() || ids.iter().any(|id| *id <= 0) {
+            return Err(err(400, "tin này chưa có trên máy chủ"));
+        }
+        let source = self.input_peer(from).ok_or_else(unknown_conv)?;
+        let target = self.input_peer(to).ok_or_else(unknown_conv)?;
+        let res = self.call(forward_query(source, ids, target))?;
+        self.on_update(&res, true);
+        Ok(())
+    }
+
     /// Đẩy một tệp lên Telegram (upload.saveFilePart / saveBigFilePart) → `InputFile`.
     fn upload(&self, o: &Outgoing, progress: &mut dyn FnMut(u64)) -> Result<Value, RpcError> {
         let fail = |m: String| err(400, m);
@@ -2204,6 +2252,18 @@ impl Telegram {
     fn gif_list<'a>(&self, docs: impl Iterator<Item = &'a Value>) -> Vec<Value> {
         let mut reg = Vec::new();
         let out = docs.filter_map(|d| convert::gif_json(d, &self.base_url, &mut reg)).collect();
+        self.register_files(reg);
+        out
+    }
+
+    fn sticker_list<'a>(&self, docs: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+        let mut reg = Vec::new();
+        let out = docs.filter_map(|d| convert::sticker_json(d, &self.base_url, &mut reg)).collect();
+        self.register_files(reg);
+        out
+    }
+
+    fn register_files(&self, reg: Vec<FileRef>) {
         let mut cache = self.cache.lock().unwrap();
         for mut f in reg {
             // Tệp đã gặp trong một tin: giữ nguồn tin đó để còn làm mới file_reference.
@@ -2212,7 +2272,125 @@ impl Telegram {
             }
             cache.files.insert(f.key(), f);
         }
-        out
+    }
+
+    // ---- sticker (bộ sticker của chính tài khoản Telegram) ----
+
+    /// Các bộ đã cài; tài khoản chưa cài bộ nào → các bộ Telegram đang giới thiệu.
+    fn sticker_sets(&self) -> Result<Vec<Value>, RpcError> {
+        let usable = |s: &&Value| s["_"] == "stickerSet" && s["masks"] != true && s["emojis"] != true && s["archived"] != true;
+        let all = self.call(json!({ "_": "messages.getAllStickers", "hash": "0" }))?;
+        let mut sets: Vec<Value> = all["sets"].as_array().into_iter().flatten().filter(usable).cloned().collect();
+        if sets.is_empty() {
+            let featured = self.call(json!({ "_": "messages.getFeaturedStickers", "hash": "0" }))?;
+            sets = featured["sets"].as_array().into_iter().flatten().map(|c| &c["set"]).filter(usable).cloned().collect();
+        }
+        Ok(sets)
+    }
+
+    fn sticker_packs(&self) -> Result<Value, RpcError> {
+        let packs: Vec<Value> = self
+            .sticker_sets()?
+            .iter()
+            .map(|s| {
+                let (id, hash) = (i64v(&s["id"]), i64v(&s["access_hash"]));
+                json!({ "id": format!("{id}:{hash}"), "name": s["title"], "iconUrl": format!("{}/media/stickerset/{id}/{hash}.webp", self.base_url) })
+            })
+            .collect();
+        Ok(json!({ "data": packs }))
+    }
+
+    fn sticker_set(&self, id: i64, hash: i64) -> Result<Vec<Value>, RpcError> {
+        let set = json!({ "_": "inputStickerSetID", "id": id.to_string(), "access_hash": hash.to_string() });
+        let res = self.call(json!({ "_": "messages.getStickerSet", "stickerset": set, "hash": 0 }))?;
+        Ok(self.sticker_list(res["documents"].as_array().into_iter().flatten()))
+    }
+
+    /// Sticker vừa dùng + yêu thích, đồng bộ với các máy khác của tài khoản.
+    fn recent_stickers(&self) -> Result<Value, RpcError> {
+        let recent = self.call(json!({ "_": "messages.getRecentStickers", "hash": "0" }))?;
+        let faved = self.call(json!({ "_": "messages.getFavedStickers", "hash": "0" })).unwrap_or(Value::Null);
+        let docs = [&recent, &faved].into_iter().flat_map(|r| r["stickers"].as_array().into_iter().flatten());
+        Ok(json!({ "data": unique_by_id(self.sticker_list(docs), 40) }))
+    }
+
+    /// Emoji → sticker gắn emoji đó; chữ → bộ đã cài có tên chứa từ khoá, rồi tới kho chung của Telegram.
+    fn search_stickers(&self, keyword: &str) -> Result<Value, RpcError> {
+        if keyword.is_empty() {
+            return Ok(json!({ "data": [] }));
+        }
+        if !keyword.chars().any(char::is_alphanumeric) {
+            let res = self.call(json!({ "_": "messages.getStickers", "emoticon": keyword, "hash": "0" }))?;
+            return Ok(json!({ "data": unique_by_id(self.sticker_list(res["stickers"].as_array().into_iter().flatten()), 60) }));
+        }
+        let mut out = Vec::new();
+        let needle = keyword.to_lowercase();
+        let mine = self.sticker_sets().unwrap_or_default();
+        for s in mine.iter().filter(|s| s["title"].as_str().unwrap_or("").to_lowercase().contains(&needle)).take(3) {
+            out.extend(self.sticker_set(i64v(&s["id"]), i64v(&s["access_hash"])).unwrap_or_default());
+        }
+        let found = self.call(json!({ "_": "messages.searchStickers", "q": keyword, "emoticon": "", "lang_code": ["vi", "en"], "offset": 0, "limit": 40, "hash": "0" }));
+        match found {
+            Ok(res) => out.extend(self.sticker_list(res["stickers"].as_array().into_iter().flatten())),
+            Err(e) if out.is_empty() => return Err(e),
+            Err(_) => {}
+        }
+        Ok(json!({ "data": unique_by_id(out, 60) }))
+    }
+
+    /// Gửi sticker có sẵn trên Telegram (chỉ gửi mã). `set` = "<id bộ>:<access_hash>": lấy lại mã khi server vừa khởi động
+    /// lại hoặc file_reference hết hạn.
+    fn send_sticker(&self, conv: &str, id: i64, set: &str) -> Result<Value, RpcError> {
+        let peer = self.input_peer(conv).ok_or_else(unknown_conv)?;
+        let set = parse_set(set);
+        for attempt in 0..2 {
+            let known = self.cache.lock().unwrap().files.get(&format!("d{id}")).cloned();
+            let file = match (known, set) {
+                (Some(f), _) if attempt == 0 => Some(f),
+                (_, Some((sid, hash))) => {
+                    self.sticker_set(sid, hash)?;
+                    self.cache.lock().unwrap().files.get(&format!("d{id}")).cloned()
+                }
+                _ => None,
+            };
+            let Some(f) = file else { break };
+            let doc = json!({ "_": "inputDocument", "id": f.id.to_string(), "access_hash": f.access_hash.to_string(), "file_reference": f.file_reference });
+            let q = json!({ "_": "messages.sendMedia", "peer": peer, "media": { "_": "inputMediaDocument", "id": doc }, "message": "", "random_id": random_id() });
+            match self.call(q) {
+                Ok(res) => return Ok(self.emit_sent(conv, "", &res)),
+                Err(e) if e.message.starts_with("FILE_REFERENCE_") => continue,
+                Err(e) if e.message.contains("SEND_STICKERS_FORBIDDEN") => return Err(err(403, "nhóm này không cho gửi sticker")),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(err(410, "sticker này đã hết hạn, hãy mở lại bảng chọn rồi gửi"))
+    }
+
+    /// Ảnh đại diện một bộ (cột trái bảng chọn) = sticker đầu tiên của bộ; lưu đệm trên đĩa.
+    fn serve_set_icon(&self, stream: &TcpStream, id: i64, hash: i64) {
+        let path = media_dir().join(format!("s{id}"));
+        // Bảng chọn xin mọi ảnh cùng lúc → lấy lần lượt cho khỏi bị giới hạn tần suất.
+        static ONE: Mutex<()> = Mutex::new(());
+        if !path.is_file() {
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            let icon = self.sticker_set(id, hash).and_then(|list| {
+                let first = list.iter().find(|s| s["stickerUrl"] != "").ok_or_else(|| err(404, "bộ sticker không có ảnh tĩnh"))?;
+                let url = first["stickerUrl"].as_str().unwrap_or("");
+                let f = self.cache.lock().unwrap().files.get(&format!("d{}", first["id"].as_str().unwrap_or(""))).cloned();
+                let f = f.ok_or_else(|| err(404, "không có ảnh"))?;
+                let thumb = url.split_once("/thumb/").and_then(|(_, t)| t.split('.').next()).unwrap_or("");
+                let mut dc = f.dc;
+                self.fetch_all(&mut dc, &Self::location_of(&f, thumb))
+            });
+            match icon {
+                Ok(bytes) => store(&path, &bytes),
+                Err(e) => {
+                    eprintln!("telegram: ảnh bộ sticker {id} lỗi: {e}");
+                    return http_error(stream, "404 Not Found");
+                }
+            }
+        }
+        serve_file(stream, &path, "image/webp", None)
     }
 
     /// Tìm ảnh động; từ khoá rỗng = thịnh hành (bot không trả gì → ảnh động đã lưu của tài khoản).
@@ -2755,6 +2933,10 @@ impl Telegram {
     /// file_reference hết hạn → đọc lại tin chứa ảnh / tệp để lấy bản mới.
     fn refresh_ref(&self, key: &str) -> Option<FileRef> {
         let old = self.cache.lock().unwrap().files.get(key).cloned()?;
+        if old.msg_id == 0 && old.set.0 != 0 {
+            self.sticker_set(old.set.0, old.set.1).ok()?;
+            return self.cache.lock().unwrap().files.get(key).cloned().filter(|f| f.file_reference != old.file_reference);
+        }
         let res = self.fetch_messages(&old.conv, &[old.msg_id]).ok()?;
         for m in res["messages"].as_array().into_iter().flatten() {
             let _ = self.message_json(m);
@@ -2767,6 +2949,7 @@ impl Telegram {
     ///   /media/doc/<id>/<tên tệp>         tệp / video / tin thoại
     ///   /media/doc/<id>/thumb/<cỡ>.jpg    ảnh thu nhỏ của tệp
     ///   /media/avatar/<convId>/<photo_id>.jpg
+    ///   /media/stickerset/<id>/<access_hash>.webp   ảnh đại diện bộ sticker
     fn serve_media(&self, stream: &TcpStream, segs: &[&str], range: Option<(u64, Option<u64>)>) {
         let not_found = || http_error(stream, "404 Not Found");
         let stem = |s: &str| s.split('.').next().unwrap_or("").to_string();
@@ -2778,6 +2961,9 @@ impl Telegram {
             ["doc", id, "thumb", size] if ok_id(id) && ok_size(&stem(size)) => (format!("d{id}"), format!("d{id}_{}", stem(size)), stem(size), "image/jpeg".to_string(), false),
             ["doc", id, _name] if ok_id(id) => (format!("d{id}"), format!("d{id}"), String::new(), String::new(), true),
             ["avatar", conv, photo] if ok_id(conv) && ok_id(&stem(photo)) => return self.serve_avatar(stream, conv, &stem(photo)),
+            ["stickerset", id, hash] if ok_id(id) && ok_id(&stem(hash)) => {
+                return self.serve_set_icon(stream, id.parse().unwrap_or(0), stem(hash).parse().unwrap_or(0));
+            }
             _ => return not_found(),
         };
         let path = media_dir().join(&cache_name);
@@ -3049,21 +3235,28 @@ impl Telegram {
                 }
                 reply(self.send_text(conv, text, reply_to, &b["mentions"]))
             }
-            // Chuyển tiếp nội dung chữ tới nhiều hội thoại (ảnh / tệp: GUI gửi lại qua /send kèm URL).
-            // Bảng chọn ảnh động (sticker chưa nối).
+            // Bảng chọn sticker / ảnh động.
+            ("POST", ["session", _, "media"]) if s(b, "kind").starts_with("sticker") => match s(b, "kind") {
+                "stickerCategories" => reply(self.sticker_packs()),
+                "stickerCategory" => match parse_set(s(b, "id")) {
+                    Some((id, hash)) => reply(self.sticker_set(id, hash).map(|list| json!({ "data": list }))),
+                    None => reply(Err(err(400, "bộ sticker không hợp lệ"))),
+                },
+                "stickerRecent" => reply(self.recent_stickers()),
+                _ => reply(self.search_stickers(s(b, "keyword").trim())),
+            },
+            ("POST", ["session", _, "send-sticker"]) => reply(self.send_sticker(s(b, "threadId"), i64v(&b["stickerId"]), s(b, "cateId"))),
             ("POST", ["session", _, "media"]) if s(b, "kind").starts_with("gif") => match s(b, "kind") {
                 "gifCategories" => respond(&stream, "200 OK", &gif_topics()),
                 _ => reply(self.gifs(s(b, "keyword").trim())),
             },
             ("POST", ["session", _, "send-gif"]) => reply(self.send_gif(s(b, "threadId"), i64v(&b["contentId"]))),
+            // Chuyển tiếp nguyên các tin gốc tới nhiều hội thoại.
             ("POST", ["session", _, "forward-message"]) => {
-                let text = s(b, "message");
-                if text.trim().is_empty() {
-                    return respond(&stream, "501 Not Implemented", &json!({ "error": "Zacord chưa chuyển tiếp được loại tin này sang Telegram." }));
-                }
+                let ids: Vec<i64> = b["messages"].as_array().into_iter().flatten().map(|m| i64v(&m["msgId"])).collect();
                 let (mut sent, mut errors) = (0, Vec::new());
                 for conv in b["threadIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    match self.send_text(conv, text, 0, &Value::Null) {
+                    match self.forward_messages(s(b, "fromThreadId"), &ids, conv) {
                         Ok(_) => sent += 1,
                         Err(e) => errors.push(format!("{}: {}", self.conv_name(conv), e.message)),
                     }
@@ -3074,6 +3267,9 @@ impl Telegram {
             ("POST", ["session", _, "send-reaction"]) => {
                 let remove = b["remove"].as_bool().unwrap_or(false);
                 reply(self.send_reaction(s(b, "threadId"), i64v(&b["msgId"]), (!remove).then_some(s(b, "icon"))))
+            }
+            ("POST", ["session", _, "edit-message"]) => {
+                reply(self.edit_message(s(b, "threadId"), i64v(&b["msgId"]), s(b, "message"), &b["mentions"]))
             }
             ("POST", ["session", _, "undo-message"]) => reply(self.delete_message(s(b, "threadId"), i64v(&b["msgId"]))),
             ("POST", ["session", _, "pin-message"]) => {
@@ -3251,6 +3447,29 @@ mod tests {
             .collect()
     }
 
+    /// Tin vừa sửa → GUI nhận nguyên nội dung mới.
+    #[test]
+    fn edits_reach_gui() {
+        let t = Telegram::for_test();
+        let rx = listen(&t);
+        let mut m = msg(21, json!({ "_": "peerUser", "user_id": "7" }), 7, "bản mới");
+        m["edit_date"] = json!(1_800_000_000);
+        t.on_single_update(&json!({ "_": "updateEditMessage", "message": m, "pts": 0, "pts_count": 0 }), true);
+        let e = frames(&rx, "edited").remove(0);
+        assert_eq!((e["msgId"].as_str(), e["content"].as_str(), e["edited"].as_bool()), (Some("21"), Some("bản mới"), Some(true)));
+        let q = json!({ "_": "messages.editMessage", "peer": { "_": "inputPeerSelf" }, "id": 5, "message": "abc" });
+        assert_eq!(tl::encode(&q).unwrap().len(), 4 + 4 + 4 + 4 + 4);
+    }
+
+    /// Lệnh chuyển tiếp ghi được theo đúng schema: mỗi tin một random_id.
+    #[test]
+    fn forward_query_encodes() {
+        let q = forward_query(json!({ "_": "inputPeerSelf" }), &[5, 8], json!({ "_": "inputPeerChat", "chat_id": 3 }));
+        assert_eq!((q["id"].clone(), q["random_id"].as_array().unwrap().len()), (json!([5, 8]), 2));
+        // ctor + flags + inputPeerSelf + Vector<int>(2) + Vector<long>(2) + inputPeerChat
+        assert_eq!(tl::encode(&q).unwrap().len(), 4 + 4 + 4 + (8 + 2 * 4) + (8 + 2 * 8) + (4 + 8));
+    }
+
     fn listen(t: &Telegram) -> std::sync::mpsc::Receiver<String> {
         let (tx, rx) = std::sync::mpsc::channel();
         t.subscribers.lock().unwrap().push(tx);
@@ -3321,6 +3540,38 @@ mod tests {
             assert!(tl::encode(&json!({ "_": m, "peer": peer, "msg_id": 5 })).is_ok());
         }
         assert!(read_note("CHAT_TOO_BIG").is_some() && read_note("PEER_ID_INVALID").is_none());
+    }
+
+    #[test]
+    fn stickers_use_telegram_sets() {
+        let set = json!({ "_": "inputStickerSetID", "id": "9", "access_hash": "-3" });
+        for q in [
+            json!({ "_": "messages.getAllStickers", "hash": "0" }),
+            json!({ "_": "messages.getFeaturedStickers", "hash": "0" }),
+            json!({ "_": "messages.getStickerSet", "stickerset": set, "hash": 0 }),
+            json!({ "_": "messages.getRecentStickers", "hash": "0" }),
+            json!({ "_": "messages.getFavedStickers", "hash": "0" }),
+            json!({ "_": "messages.getStickers", "emoticon": "😀", "hash": "0" }),
+            json!({ "_": "messages.searchStickers", "q": "mèo", "emoticon": "", "lang_code": ["vi", "en"], "offset": 0, "limit": 40, "hash": "0" }),
+        ] {
+            assert!(tl::encode(&q).is_ok(), "{q}");
+        }
+        assert_eq!(parse_set("9:-3"), Some((9, -3)));
+        assert_eq!((parse_set("0:0"), parse_set("10398")), (None, None));
+
+        let t = Telegram::for_test();
+        let doc = |id: &str, mime: &str, thumbs: Value| json!({ "_": "document", "id": id, "access_hash": "5", "file_reference": "ab", "mime_type": mime, "size": "10", "dc_id": 2,
+            "thumbs": thumbs, "attributes": [{ "_": "documentAttributeSticker", "alt": "😀", "stickerset": set }] });
+        let m = json!([{ "_": "photoSize", "type": "m", "w": 128, "h": 128, "size": 1 }]);
+        // Kiểu lạ không có ảnh nào hiện được → bỏ.
+        let docs = [doc("1", "image/webp", json!([])), doc("2", "application/x-tgsticker", m), doc("3", "application/x-la", json!([]))];
+        let list = t.sticker_list(docs.iter());
+        assert_eq!(list.iter().map(|s| s["id"].as_str().unwrap()).collect::<Vec<_>>(), ["1", "2"]);
+        assert_eq!(list[1]["cateId"], "9:-3");
+        assert!(list[1]["stickerUrl"].as_str().unwrap().ends_with("/media/doc/2/thumb/m.jpg"));
+        assert!(list[1]["animUrl"].as_str().unwrap().ends_with(".tgs") && list[0]["animUrl"] == "");
+        assert_eq!(t.cache.lock().unwrap().files["d2"].set, (9, -3));
+        assert_eq!(unique_by_id([list.clone(), list].concat(), 40).len(), 2);
     }
 
     #[test]

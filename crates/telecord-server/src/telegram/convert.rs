@@ -143,6 +143,8 @@ pub struct FileRef {
     pub mime: String,
     pub conv: String,
     pub msg_id: i64,
+    /// Sticker: (id, access_hash) của bộ chứa nó — nơi lấy lại file_reference khi không có tin nguồn. (0, 0) = không có.
+    pub set: (i64, i64),
 }
 
 impl FileRef {
@@ -211,6 +213,7 @@ fn photo_urls(p: &Value, base: &str, origin: (&str, i64), reg: &mut Vec<FileRef>
         mime: "image/jpeg".into(),
         conv: origin.0.to_string(),
         msg_id: origin.1,
+        set: (0, 0),
     });
     let url = |t: &str| format!("{base}/media/photo/{id}/{t}.jpg");
     Some((url(&full.0), url(&thumb.0), full.1, full.2))
@@ -267,10 +270,37 @@ fn doc_urls(d: &Value, base: &str, origin: (&str, i64), reg: &mut Vec<FileRef>) 
         mime: d["mime_type"].as_str().unwrap_or("").to_string(),
         conv: origin.0.to_string(),
         msg_id: origin.1,
+        set: sticker_set_of(d),
     });
     let sizes = sizes_of(&d["thumbs"]);
     let thumb = preview_size(&sizes).map(|s| format!("{base}/media/doc/{id}/thumb/{}.jpg", s.0)).unwrap_or_default();
     Some((format!("{base}/media/doc/{id}/{}", pct_encode(&name)), thumb, name))
+}
+
+fn is_moving(mime: &str) -> bool {
+    matches!(mime, "application/x-tgsticker" | "video/webm")
+}
+
+fn sticker_set_of(d: &Value) -> (i64, i64) {
+    let set = attr(d, "documentAttributeSticker").map(|a| &a["stickerset"]).unwrap_or(&Value::Null);
+    (i64v(&set["id"]), i64v(&set["access_hash"]))
+}
+
+/// Sticker → mục trong bảng chọn của GUI: {id, cateId: "<id bộ>:<access_hash>", type, stickerUrl, animUrl} + ghi sổ.
+/// `stickerUrl` = ảnh tĩnh, `animUrl` = tệp .tgs / .webm của sticker động; không có cái nào → bỏ qua.
+pub fn sticker_json(d: &Value, base: &str, reg: &mut Vec<FileRef>) -> Option<Value> {
+    attr(d, "documentAttributeSticker")?;
+    let mut own = Vec::new();
+    let (url, thumb, _) = doc_urls(d, base, ("", 0), &mut own)?;
+    let mime = d["mime_type"].as_str().unwrap_or("");
+    let anim = if is_moving(mime) { url.clone() } else { String::new() };
+    let shown = if !thumb.is_empty() { thumb } else if mime == "image/webp" { url } else { String::new() };
+    if shown.is_empty() && anim.is_empty() {
+        return None;
+    }
+    reg.append(&mut own);
+    let (id, hash) = sticker_set_of(d);
+    Some(json!({ "id": i64v(&d["id"]).to_string(), "cateId": format!("{id}:{hash}"), "type": mime, "stickerUrl": shown, "animUrl": anim }))
 }
 
 /// Ảnh động (Telegram lưu dạng MP4 không tiếng) → mục trong bảng chọn của GUI, cùng dạng kho GIF của Zalo:
@@ -320,16 +350,18 @@ pub fn media_content(media: &Value, text: &str, origin: (&str, i64), grouped_id:
             let size = attr(d, "documentAttributeImageSize");
             let dims = |s: Option<&Value>| s.map(|s| (s["w"].clone(), s["h"].clone())).unwrap_or((json!(0), json!(0)));
             if let Some(st) = attr(d, "documentAttributeSticker").or(attr(d, "documentAttributeCustomEmoji")) {
-                // Sticker tĩnh (WebP) hiện như ảnh; sticker động (Lottie .tgs / video .webm) hiện ảnh thu nhỏ.
+                // Sticker tĩnh (WebP) hiện như ảnh; sticker động (Lottie .tgs / video .webm): GUI chạy tệp ở `anim`,
+                // ảnh thu nhỏ hiện trong lúc chờ.
                 let alt = st["alt"].as_str().unwrap_or("");
                 let shown = if mime == "image/webp" { &url } else { &thumb };
-                if shown.is_empty() {
+                let anim = if is_moving(mime) { url.as_str() } else { "" };
+                if shown.is_empty() && anim.is_empty() {
                     return plain(&format!("[Sticker {alt}]"));
                 }
                 let (w, h) = dims(size.or(attr(d, "documentAttributeVideo")));
                 // Sticker gốc 512px — hiện cỡ vừa phải như các app chat.
                 let fit = |v: &Value| json!((v.as_i64().unwrap_or(512).max(1) as f64 * 160.0 / 512.0).round().max(48.0) as i64);
-                return ("photo".into(), json!({ "url": shown, "thumb": shown, "width": fit(&w), "height": fit(&h), "caption": "", "sticker": true }));
+                return ("photo".into(), json!({ "url": shown, "thumb": shown, "width": fit(&w), "height": fit(&h), "caption": "", "sticker": true, "anim": anim }));
             }
             if let Some(v) = attr(d, "documentAttributeVideo") {
                 let duration = v["duration"].as_f64().unwrap_or(0.0).round() as i64;
@@ -745,7 +777,8 @@ mod tests {
         let (t, c) = run(&sticker, "");
         assert_eq!((t.as_str(), c["width"].as_i64(), c["height"].as_i64()), ("photo", Some(160), Some(80)));
         let animated = doc(json!([{"_": "documentAttributeSticker", "alt": "😀"}]), "application/x-tgsticker", json!([]));
-        assert_eq!(run(&animated, ""), ("text".to_string(), json!("[Sticker 😀]")));
+        let c = run(&animated, "").1;
+        assert!(c["anim"].as_str().unwrap().ends_with(".tgs") && c["url"] == "" && c["sticker"] == true, "{c}");
 
         // Tên tệp do người gửi đặt không được mang dấu phân cách đường dẫn.
         let evil = doc(json!([{"_": "documentAttributeFilename", "file_name": "../../x.txt"}]), "text/plain", json!([]));

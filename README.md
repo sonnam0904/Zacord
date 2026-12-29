@@ -206,6 +206,8 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
 | Ẩn một hội thoại vào Kho bảo mật | Chuột phải vào hội thoại → **Ẩn vào kho bảo mật** |
 | Tạo nhóm mới (cả ba kênh) | Bấm **Tạo nhóm** cạnh **Bạn bè** → đặt tên, chọn người |
 | Thêm người đang chat vào nhóm (cả ba kênh) | Bấm nút **Thêm vào nhóm** cạnh nút ghim ở đầu khung chat → chọn nhóm |
+| Sửa nhanh tin vừa gửi (cả ba kênh) | Ô nhập đang trống, bấm phím **↑** → sửa → **Enter** (Esc để huỷ). Zalo không có chức năng sửa nên tin cũ được thu hồi rồi gửi lại |
+| Chuyển tiếp nhiều tin cùng lúc (cả ba kênh) | Chuột phải vào một tin → **Chọn Nhiều Tin Nhắn**, bấm thêm các tin khác → **Chuyển tiếp** (Esc để thôi) |
 | Sao chép link mời vào nhóm (Lotus) | Mở khung thông tin nhóm → **Sao chép link mời** (dưới mục *Thành viên*) |
 | Đồng bộ tin nhắn cũ từ điện thoại (Zalo) | **Cài đặt** (⚙ góc dưới) → **Dữ liệu** → *Đồng bộ tin nhắn cũ*, rồi xác nhận trên điện thoại |
 | Hẹn giờ gửi một tin | Bấm **＋** cạnh ô nhập → **Lên Lịch Tin Nhắn** → chọn thời điểm (xem lại ở **Hộp thư đến → Đã lên lịch**) |

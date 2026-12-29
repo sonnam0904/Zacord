@@ -114,6 +114,8 @@ pub enum InputEvent {
     Changed,
     CursorMoved,
     Submit,
+    /// Phím ↑ khi ô đang trống (popup gợi ý không mở) — khung chat: sửa tin vừa gửi.
+    UpWhenEmpty,
     Nav(NavKey),
     /// Dán (Ctrl+V) file hoặc ảnh từ clipboard — ảnh được ghi ra file tạm. View cha quyết định đính kèm.
     PastedFiles(Vec<std::path::PathBuf>),
@@ -571,6 +573,9 @@ impl TextInput {
     }
 
     fn nav_up(&mut self, _: &NavUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.content.is_empty() && !self.intercept_nav && !self.disabled {
+            cx.emit(InputEvent::UpWhenEmpty);
+        }
         self.nav_vertical(false, cx);
     }
 

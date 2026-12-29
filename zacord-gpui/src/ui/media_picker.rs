@@ -2,10 +2,10 @@
 //
 // MediaPicker — bảng chọn kiểu Discord nổi phía trên ô nhập, 3 tab:
 //   Ảnh động  kho GIF của kênh (thịnh hành / chủ đề / tìm kiếm)      → PickerEvent::Gif
-//   Sticker   kho sticker Zalo (thường dùng / theo bộ / tìm kiếm)     → PickerEvent::Sticker
+//   Sticker   kho sticker của kênh (thường dùng / theo bộ / tìm kiếm) → PickerEvent::Sticker
 //   Emoji     toàn bộ emoji Unicode theo nhóm + tìm theo tên (tiếng Anh) → PickerEvent::Emoji
 // MessageView sở hữu entity này, vẽ nó trong khu chat và xử lý các sự kiện (chèn emoji / gửi).
-// "Thường dùng" (emoji + sticker) lưu trong settings.
+// "Thường dùng" (emoji, sticker Zalo) lưu trong settings; sticker Lotus / Telegram do máy chủ của kênh giữ.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -77,11 +77,14 @@ pub struct MediaPicker {
     packs: Vec<StickerPack>,
     packs_loading: bool,
     packs_loaded: bool,
+    packs_error: Option<String>,
     /// None = "Thường dùng".
     selected_pack: Option<String>,
     pack_stickers: HashMap<String, Vec<StickerInfo>>,
     sticker_results: Option<Vec<StickerInfo>>,
     recent_stickers: Vec<StickerInfo>,
+    /// Sticker đang trỏ chuột — chỉ nó chạy hoạt ảnh (vẽ cả bộ cùng lúc tốn hàng trăm MB).
+    hovered_sticker: Option<String>,
 
     // GIF
     topics: Vec<(String, String, String)>,
@@ -118,6 +121,7 @@ fn load_recent_stickers() -> Vec<StickerInfo> {
             url: jstr(o, "url"),
             sprite_url: jstr(o, "sprite"),
             frame_ms: o.get("frameMs").and_then(Value::as_u64).unwrap_or(0) as u32,
+            ..Default::default()
         })
         .filter(|s| !s.id.is_empty())
         .collect()
@@ -132,6 +136,8 @@ impl MediaPicker {
             _ => {}
         })
         .detach();
+        // Danh sách lưu trên máy là sticker Zalo — kênh khác không gửi được.
+        let recent_stickers = if client.is_zalo() { load_recent_stickers() } else { Vec::new() };
         let mut this = Self {
             client,
             tab: PickerTab::Emoji,
@@ -145,10 +151,12 @@ impl MediaPicker {
             packs: Vec::new(),
             packs_loading: false,
             packs_loaded: false,
+            packs_error: None,
             selected_pack: None,
             pack_stickers: HashMap::new(),
             sticker_results: None,
-            recent_stickers: load_recent_stickers(),
+            recent_stickers,
+            hovered_sticker: None,
             topics: Vec::new(),
             topics_loaded: false,
             gif_view: None,
@@ -418,9 +426,20 @@ impl MediaPicker {
             return;
         }
         self.packs_loading = true;
+        self.packs_error = None;
         let client = self.client.clone();
-        ui::api(cx, move || client.sticker_packs(), |this, result, cx| {
+        let load = move || {
+            let recent = if client.is_mtproto() { client.recent_stickers().ok() } else { None };
+            (client.sticker_packs(), recent)
+        };
+        ui::api(cx, load, |this, (result, recent), cx| {
             this.packs_loading = false;
+            if let Some(recent) = recent {
+                this.recent_stickers = recent;
+            }
+            if let Err(e) = &result {
+                this.packs_error = Some(format!("Không tải được bộ sticker: {}", e.message));
+            }
             if let Ok(mut packs) = result {
                 packs.truncate(MAX_PACKS);
                 this.packs = packs;
@@ -438,6 +457,7 @@ impl MediaPicker {
     fn select_pack(&mut self, pack: Option<String>, cx: &mut Context<Self>) {
         self.selected_pack = pack.clone();
         self.sticker_results = None;
+        self.packs_error = None;
         cx.notify();
         let Some(id) = pack else {
             return;
@@ -448,10 +468,14 @@ impl MediaPicker {
         let client = self.client.clone();
         let cate = id.clone();
         ui::api(cx, move || client.sticker_pack(&cate), move |this, result, cx| {
-            if let Ok(stickers) = result {
-                this.pack_stickers.insert(id, stickers);
-                cx.notify();
+            match result {
+                Ok(stickers) => {
+                    this.pack_stickers.insert(id, stickers);
+                }
+                Err(e) if this.selected_pack.as_ref() == Some(&id) => this.packs_error = Some(format!("Không tải được bộ này: {}", e.message)),
+                Err(_) => {}
             }
+            cx.notify();
         });
     }
 
@@ -459,6 +483,10 @@ impl MediaPicker {
         self.recent_stickers.retain(|s| s.id != sticker.id);
         self.recent_stickers.insert(0, sticker.clone());
         self.recent_stickers.truncate(MAX_RECENT);
+        if self.client.is_mtproto() {
+            cx.emit(PickerEvent::Sticker(sticker));
+            return;
+        }
         settings::set(
             "recentStickers",
             Value::Array(
@@ -488,17 +516,19 @@ impl MediaPicker {
         };
         let pending = self.loading
             || self.packs_loading
-            || self.selected_pack.as_ref().is_some_and(|id| !self.pack_stickers.contains_key(id));
-        let note = if !stickers.is_empty() {
+            || self.selected_pack.as_ref().is_some_and(|id| self.packs_error.is_none() && !self.pack_stickers.contains_key(id));
+        let note: Option<SharedString> = if !stickers.is_empty() {
             None
         } else if pending && self.sticker_results.is_none() {
-            Some("Đang tải…")
+            Some("Đang tải…".into())
         } else if self.sticker_results.is_some() {
-            Some("Không tìm thấy sticker nào.")
+            Some("Không tìm thấy sticker nào.".into())
+        } else if let Some(error) = self.packs_error.as_ref().filter(|_| self.sticker_results.is_none()) {
+            Some(error.clone().into())
         } else if self.selected_pack.is_none() {
-            Some("Chưa có sticker thường dùng — chọn một bộ ở cột bên trái.")
+            Some("Chưa có sticker thường dùng — chọn một bộ ở cột bên trái.".into())
         } else {
-            Some("Bộ sticker này trống.")
+            Some("Bộ sticker này trống.".into())
         };
 
         let rail = Self::rail()
@@ -512,7 +542,14 @@ impl MediaPicker {
                 let id = pack.id.clone();
                 let selected = !searching && self.selected_pack.as_deref() == Some(pack.id.as_str());
                 Self::rail_button(("sticker-rail", ix), selected)
-                    .child(images::contain(&pack.icon, 28.0, 28.0, cx))
+                    .map(|d| match pack.icon.is_empty() {
+                        false => d.child(images::contain(&pack.icon, 28.0, 28.0, cx)),
+                        // Bộ không có ảnh đại diện → chữ cái đầu của tên.
+                        true => d
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(pack.name.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into())),
+                    })
                     .tooltip(ui::tip(pack.name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_pack(Some(id.clone()), cx)))
             }));
@@ -528,7 +565,12 @@ impl MediaPicker {
             .child(Self::section_title(title))
             .when_some(note, |d, note| d.child(Self::note(note)))
             .child(div().flex().flex_wrap().children(stickers.into_iter().enumerate().map(|(ix, sticker)| {
-                let image = sticker_anim::sticker(("sticker-img", ix), &sticker, STICKER_CELL - 12.0, cx);
+                let mut shown = sticker.clone();
+                if !shown.url.is_empty() && self.hovered_sticker.as_ref() != Some(&sticker.id) {
+                    shown.anim_url.clear();
+                }
+                let image = sticker_anim::sticker(("sticker-img", ix), &shown, STICKER_CELL - 12.0, cx);
+                let hover_id = (!sticker.anim_url.is_empty()).then(|| sticker.id.clone());
                 div()
                     .id(("sticker", ix))
                     .size(px(STICKER_CELL))
@@ -540,6 +582,16 @@ impl MediaPicker {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::BG_SELECTED)))
                     .child(image)
+                    .when_some(hover_id, |d, id| {
+                        d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.hovered_sticker = Some(id.clone());
+                            } else if this.hovered_sticker.as_ref() == Some(&id) {
+                                this.hovered_sticker = None;
+                            }
+                            cx.notify();
+                        }))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_sticker(sticker.clone(), cx)))
             })));
         div().flex_1().min_h_0().flex().child(rail).child(grid)

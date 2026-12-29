@@ -82,6 +82,10 @@ fn parse_inner(m: &Message) -> ParsedContent {
     out.width = jnum(c, "width") as i32;
     out.height = jnum(c, "height") as i32;
     out.kind = match ty {
+        "photo" if jbool(c, "sticker") => {
+            out.sticker_anim = jstr(c, "anim");
+            Kind::Sticker
+        }
         "photo" => {
             out.title = caption.clone();
             // Ảnh gửi dạng tệp (có tên gốc) — sidebar liệt kê ở mục File.
@@ -208,6 +212,8 @@ mod tests {
 
     #[test]
     fn sticker_contact_and_call() {
+        let s = parse_inner(&msg("photo", json!({"url": "https://a/t.jpg", "thumb": "https://a/t.jpg", "anim": "https://a/s.tgs", "sticker": true})));
+        assert_eq!((s.kind, s.url.as_str(), s.sticker_anim.as_str()), (Kind::Sticker, "https://a/t.jpg", "https://a/s.tgs"));
         let s = parse_inner(&msg("sticker", json!({"id": 5, "setId": 7})));
         assert_eq!((s.kind, s.sticker_id.as_str(), s.sticker_cat_id.as_str()), (Kind::Sticker, "5", "7"));
 

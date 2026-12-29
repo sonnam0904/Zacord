@@ -1172,7 +1172,7 @@ impl MainWindow {
                 self.conv_list.update(cx, |list, cx| list.debug_open_menu(&sub, cx));
             }
             // picker:emoji|sticker|gif — mở bảng chọn; plus — menu [+]; pins — danh sách tin ghim; pin-jump — nhảy tới tin ghim cuối; attach:<path>,… — khay file chờ gửi.
-            other if other.starts_with("picker:") || other.starts_with("attach:") || other == "plus" || other == "pins" || other == "pin-jump" || other == "readers" || other == "addtogroup" || other.starts_with("type:") => {
+            other if other.starts_with("picker:") || other.starts_with("attach:") || other == "plus" || other == "pins" || other == "pin-jump" || other == "readers" || other == "addtogroup" || other == "forward" || other == "select" || other == "edit" || other.starts_with("type:") => {
                 let what = other.to_string();
                 self.chat.update(cx, |chat, cx| chat.debug_open(&what, cx));
             }
@@ -1283,6 +1283,10 @@ impl MainWindow {
         match event {
             // Tin mới → thêm vào chat (nếu đang mở) + cập nhật hội thoại + badge chưa đọc.
             ServerEvent::Message(m) => self.on_message_received(m, cx),
+            ServerEvent::Edited(m) => {
+                self.chat.update(cx, |chat, cx| chat.apply_edit(&m, cx));
+                self.conv_list.update(cx, |list, cx| list.apply_edit(&m, cx));
+            }
             // Thu hồi: đổi nội dung tin đang hiển thị thành "đã thu hồi".
             ServerEvent::Undo { conv_id, cli_msg_id, msg_id } => {
                 self.chat.update(cx, |chat, cx| chat.mark_undone(&conv_id, &cli_msg_id, &msg_id, cx));
@@ -1365,7 +1369,9 @@ impl MainWindow {
         self.chat.update(cx, |chat, cx| chat.append_if_current(&m, cx));
         // chỉ tăng badge khi KHÔNG đang mở; sự kiện vào/rời nhóm (Zalo group.event, Lotus service) không
         // tính là chưa đọc. Lotus: không tự cộng — số chưa đọc do máy chủ báo (ServerEvent::Unread).
-        let counts_unread = !is_open && !m.lotus && m.r#type != "group.event";
+        // Tin của chính mình (chuyển tiếp, gửi từ máy khác) cũng không tính.
+        let mine = self.chat.read(cx).is_mine(&m);
+        let counts_unread = !is_open && !mine && !m.lotus && m.r#type != "group.event";
         self.conv_list.update(cx, |list, cx| list.bump_conversation(&m, counts_unread, cx));
         self.inbox.update(cx, |n, cx| n.on_message(&m, is_open, cx));
         if is_open {

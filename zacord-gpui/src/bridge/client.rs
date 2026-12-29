@@ -61,6 +61,8 @@ pub enum SyncEvent {
 pub enum ServerEvent {
     /// Một tin nhắn mới tới.
     Message(Message),
+    /// Nội dung một tin vừa đổi (người gửi sửa tin — Lotus / Telegram).
+    Edited(Message),
     /// Một tin bị thu hồi.
     Undo { conv_id: String, cli_msg_id: String, msg_id: String },
     /// Server vừa resolve xong tên/avatar: {profiles:{uid:{name,avatar}}, groups:{gid:{name,avatar}}}.
@@ -881,7 +883,11 @@ impl ZcaClient {
     }
 
     /// Tiện ích: suggest(keyword) → stickerDetails → danh sách StickerInfo (có url để hiển thị).
+    /// Chỉ Zalo có kho gợi ý theo chữ đang gõ.
     pub fn suggest_sticker_details(&self, keyword: &str) -> ApiResult<Vec<StickerInfo>> {
+        if self.is_mtproto() {
+            return Ok(Vec::new());
+        }
         let o = self.suggest_stickers(keyword)?;
         // data.stickerIds = [123, 456, ...]
         let ids: Vec<String> = o
@@ -935,16 +941,24 @@ impl ZcaClient {
 
     /// Các sticker của một bộ.
     pub fn sticker_pack(&self, cate_id: &str) -> ApiResult<Vec<StickerInfo>> {
-        let data = self.media(json!({ "kind": "stickerCategory", "id": cate_id }))?;
-        Ok(data
-            .as_array()
-            .map(|a| a.iter().map(StickerInfo::from_json).filter(|s| !s.id.is_empty()).collect())
-            .unwrap_or_default())
+        Ok(Self::sticker_infos(&self.media(json!({ "kind": "stickerCategory", "id": cate_id }))?))
+    }
+
+    /// Lotus / Telegram: sticker vừa dùng + yêu thích của tài khoản (máy chủ giữ). Zalo lưu trên máy — xem MediaPicker.
+    pub fn recent_stickers(&self) -> ApiResult<Vec<StickerInfo>> {
+        Ok(Self::sticker_infos(&self.media(json!({ "kind": "stickerRecent" }))?))
+    }
+
+    fn sticker_infos(data: &Value) -> Vec<StickerInfo> {
+        data.as_array().into_iter().flatten().map(StickerInfo::from_json).filter(|s| !s.id.is_empty()).collect()
     }
 
     /// Tìm sticker theo từ khoá: Zalo trả [{sticker_id, cate_id, type}] — url ảnh dựng được từ id.
     pub fn search_stickers(&self, keyword: &str) -> ApiResult<Vec<StickerInfo>> {
         let data = self.media(json!({ "kind": "stickerSearch", "keyword": keyword, "limit": 40 }))?;
+        if self.is_mtproto() {
+            return Ok(Self::sticker_infos(&data));
+        }
         Ok(data
             .as_array()
             .map(|a| {
@@ -1204,6 +1218,14 @@ impl ZcaClient {
         self.post_json("typing", body)
     }
 
+    /// POST /edit-message {threadId,type,msgId,message,mentions?} — sửa chữ của tin mình đã gửi (Lotus / Telegram).
+    pub fn edit_message(&self, thread_id: &str, ty: ThreadType, msg_id: &str, message: &str, mentions: &[Value]) -> ApiResult<Value> {
+        self.post_json(
+            "edit-message",
+            json!({ "threadId": thread_id, "type": ty.as_str(), "msgId": msg_id, "message": message, "mentions": mentions }),
+        )
+    }
+
     /// POST /undo-message {threadId,type,msgId,cliMsgId}
     pub fn undo_message(&self, thread_id: &str, ty: ThreadType, msg_id: &str, cli_msg_id: &str) -> ApiResult<Value> {
         self.post_json(
@@ -1250,6 +1272,16 @@ impl ZcaClient {
             body["reference"] = reference.clone();
         }
         self.post_json("forward-message", body)
+    }
+
+    /// POST /forward-message {threadIds,type,fromThreadId,messages:[{msgId,text}]} — Lotus Chat / Telegram: máy chủ
+    /// tự chép các tin gốc (cả ảnh / tệp). `text` chỉ để Lotus dự phòng khi máy chủ không nhận lệnh chuyển tiếp.
+    pub fn forward_original(&self, to: &str, ty: ThreadType, from: &str, messages: &[Value]) -> ApiResult<Value> {
+        read_json(
+            self.with_vault(self.inner.agent.request("POST", &self.endpoint("forward-message")))
+                .timeout(Duration::from_secs(600)) // có thể phải chờ máy chủ giới hạn tần suất
+                .send_json(json!({ "threadIds": [to], "type": ty.as_str(), "fromThreadId": from, "messages": messages })),
+        )
     }
 
     /// POST /forward-message {threadIds,type,mediaInfo,mediaType,reference?}
@@ -1625,6 +1657,7 @@ impl ZcaClient {
                     }
                     let event = match ev {
                         "message" => Some(ServerEvent::Message(self.tag(Message::from_json(data)))),
+                        "edited" => Some(ServerEvent::Edited(self.tag(Message::from_json(data)))),
                         "directory" => Some(ServerEvent::Directory(data.clone())),
                         "undo" => Some(ServerEvent::Undo {
                             conv_id: jstr(data, "convId"),

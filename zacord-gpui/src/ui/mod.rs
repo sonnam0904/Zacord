@@ -13,6 +13,7 @@ pub mod bookmarks;
 pub mod local_pins;
 pub mod debug_dump;
 pub mod emoji;
+pub mod forward;
 pub mod inbox;
 pub mod inbox_notifier;
 pub mod qr_view;

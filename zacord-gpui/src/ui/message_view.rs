@@ -23,6 +23,7 @@ use crate::bridge::{
     ApiError, ApiResult, Kind, Message, ParsedContent, Reaction, ReadState, Reader, StickerInfo, ThreadType, ZcaClient, jarr, jstr, parse_content,
 };
 use crate::ui::audio_player::{self, Track};
+use crate::ui::forward::{self, ForwardItem, MAX_FORWARD, SelectKey};
 use crate::ui::completion_popup::{CompletionItem, CompletionPopup};
 use crate::ui::images::jxl_to_jpg;
 use crate::ui::message_dialogs::{
@@ -131,6 +132,14 @@ pub(super) struct MsgRow {
     pub reactions: Vec<Reaction>, // chip cảm xúc đã gộp (server + thao tác local chờ đồng bộ)
     /// Nếu dòng này đại diện cho một album nhiều ảnh: (full urls, thumb urls).
     pub album: Option<(Vec<String>, Vec<String>)>,
+}
+
+/// Tin của mình đang được sửa trong ô nhập (phím ↑).
+#[derive(Clone)]
+pub(super) struct Editing {
+    msg: Message,
+    /// Chữ trước khi sửa.
+    original: String,
 }
 
 pub(super) enum Item {
@@ -327,6 +336,13 @@ pub struct MessageView {
     pub(super) text_sel: Option<TextSel>,
     /// Lần nhấn chuột gần nhất trên chữ của tin là chuột PHẢI (mở menu) → không coi là bấm link / @nhắc tên.
     pub(super) text_right_press: std::rc::Rc<std::cell::Cell<bool>>,
+    pub(super) editing: Option<Editing>,
+    /// Đang chọn nhiều tin để chuyển tiếp (None = không ở chế độ chọn). Giữ sẵn nội dung cần gửi nên không mất
+    /// khi danh sách tin nạp lại.
+    pub(super) selected: Option<BTreeMap<SelectKey, ForwardItem>>,
+    pub(super) select_focus: FocusHandle,
+    /// Số lượt chuyển tiếp đang chạy nền.
+    pub(super) forwarding: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -479,6 +495,10 @@ impl MessageView {
             menu: None,
             text_sel: None,
             text_right_press: Default::default(),
+            editing: None,
+            selected: None,
+            select_focus: cx.focus_handle(),
+            forwarding: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -504,6 +524,9 @@ impl MessageView {
     }
 
     pub fn input_focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.selected.is_some() {
+            return self.select_focus.clone(); // ô nhập đang nhường chỗ cho thanh chọn tin
+        }
         self.input.read(cx).focus_handle(cx)
     }
 
@@ -570,6 +593,8 @@ impl MessageView {
     pub fn close_thread(&mut self, cx: &mut Context<Self>) {
         self.thread_id.clear();
         self.title.clear();
+        self.cancel_edit(cx);
+        self.selected = None;
         self.clear_pins();
         self.clear_read_state();
         self.cancel_reply(cx);
@@ -693,6 +718,8 @@ impl MessageView {
         self.input.update(cx, |input, cx| input.set_disabled(false, cx));
         if switching {
             self.cancel_reply(cx); // reset trả lời khi chuyển room
+            self.cancel_edit(cx); // chữ đang sửa thuộc về room cũ
+            self.selected = None;
             self.clear_pins();
             self.clear_read_state();
             self.pending_jump = None;
@@ -1094,6 +1121,9 @@ impl MessageView {
     pub fn mark_undone(&mut self, conv_id: &str, cli_msg_id: &str, msg_id: &str, cx: &mut Context<Self>) {
         if conv_id != self.thread_id {
             return;
+        }
+        if let Some(selected) = &mut self.selected {
+            selected.retain(|_, item| !item.ids.iter().any(|id| id == msg_id || id == cli_msg_id));
         }
         // Tin ghim bị xoá → danh sách ghim đổi theo.
         if self.pins.iter().any(|m| is_msg(m, msg_id, cli_msg_id)) {
@@ -1762,25 +1792,227 @@ impl MessageView {
     // ---- trả lời ---------------------------------------------------------------------------
 
     pub(super) fn start_reply(&mut self, uid: u64, cx: &mut Context<Self>) {
+        self.cancel_edit(cx);
         let Some(row) = self.row(uid) else { return };
-        // `content` của quote PHẢI là nội dung GỐC: tin text → chuỗi (→ qmsg = text); tin MEDIA → OBJECT
-        // (→ server tự đặt qmsg="" + qmsgAttach đúng). Gửi text summary cho tin ảnh khiến qmsgType=ảnh
-        // nhưng qmsg=text → Zalo TỪ CHỐI (không reply được).
-        let quote_content = if row.msg.content.is_object() { row.msg.content.clone() } else { json!(row.text) };
-        let mtype = if row.msg.r#type.is_empty() { "webchat".to_string() } else { row.msg.r#type.clone() };
-        // Lưu thông tin tin GỐC để đính kèm trích dẫn (qmsg*) khi gửi.
-        let quote = json!({
-            "uidFrom": row.msg.from_id,
-            "msgId": row.msg.msg_id,
-            "cliMsgId": row.msg.cli_msg_id,
-            "ts": row.msg.ts,
-            "msgType": mtype,
-            "content": quote_content,
-            "ttl": 0,
-        });
+        let quote = Self::quote_of(&row.msg, &row.text);
         let who = if row.who.is_empty() { "tin nhắn" } else { row.who.as_str() };
         let label = format!("Đang trả lời {}: {}", who, ui::ellipsize(&row.text, 60));
         self.reply = Some((label, quote));
+        cx.notify();
+    }
+
+    /// Thông tin tin GỐC để đính kèm trích dẫn (qmsg*) khi gửi. `content` PHẢI là nội dung GỐC: tin text → chuỗi
+    /// (→ qmsg = text); tin MEDIA → OBJECT (→ server tự đặt qmsg="" + qmsgAttach đúng). Gửi text summary cho tin
+    /// ảnh khiến qmsgType=ảnh nhưng qmsg=text → Zalo TỪ CHỐI (không reply được).
+    fn quote_of(msg: &Message, text: &str) -> Value {
+        json!({
+            "uidFrom": msg.from_id,
+            "msgId": msg.msg_id,
+            "cliMsgId": msg.cli_msg_id,
+            "ts": msg.ts,
+            "msgType": if msg.r#type.is_empty() { "webchat" } else { msg.r#type.as_str() },
+            "content": if msg.content.is_object() { msg.content.clone() } else { json!(text) },
+            "ttl": 0,
+        })
+    }
+
+    // ---- sửa tin vừa gửi (phím ↑) ------------------------------------------------------------
+
+    /// Chữ gốc của tin nếu sửa được: tin chữ của mình, chưa thu hồi, không phải tin chuyển tiếp hay tin có link gắn
+    /// vào chữ (sửa sẽ mất link).
+    fn editable_text(&self, row: &MsgRow) -> Option<String> {
+        let ok = self.is_mine(&row.msg)
+            && !row.recalled
+            && !row.undone
+            && !row.msg.msg_id.is_empty()
+            && row.msg.forward_from.is_empty()
+            && row.msg.links.is_empty();
+        let text = match row.pc.kind {
+            Kind::Text => &row.pc.text,
+            Kind::Link if self.client.is_mtproto() => &row.pc.text,
+            _ => return None,
+        };
+        (ok && !text.trim().is_empty()).then(|| text.trim().to_string())
+    }
+
+    /// Đưa tin chữ gần nhất của mình vào ô nhập để sửa.
+    pub(super) fn edit_last(&mut self, cx: &mut Context<Self>) {
+        if self.thread_id.is_empty() || self.editing.is_some() || self.selected.is_some() || !self.attachments.is_empty() {
+            return;
+        }
+        if self.newer_gap {
+            return self.flash_notice("Về cuối hội thoại để sửa tin vừa gửi", cx);
+        }
+        if self.my_ids.is_empty() {
+            self.load_my_ids(cx);
+        }
+        let found = self.items.iter().rev().find_map(|item| match item {
+            Item::Message(row) => self.editable_text(row).map(|text| (row.msg.clone(), text)),
+            _ => None,
+        });
+        let Some((msg, text)) = found else {
+            return self.flash_notice("Không có tin nhắn nào của bạn để sửa", cx);
+        };
+        let mentions = self
+            .mention_ranges(&msg, &text)
+            .into_iter()
+            .map(|(range, uid)| PendingMention { display: text[range].to_string(), uid })
+            .collect();
+        self.cancel_reply(cx);
+        self.begin_edit(Editing { msg, original: text.clone() }, text, mentions, cx);
+    }
+
+    fn begin_edit(&mut self, editing: Editing, text: String, mentions: Vec<PendingMention>, cx: &mut Context<Self>) {
+        self.editing = Some(editing);
+        self.picker_open = false;
+        self.plus_menu_open = false;
+        self.pending_mentions = mentions;
+        let chips = self.pending_mentions.iter().map(|m| m.display.clone()).collect();
+        self.input.update(cx, |input, cx| {
+            input.set_text(text, cx);
+            input.set_chips(chips, cx);
+        });
+        cx.notify();
+    }
+
+    /// Thôi sửa: bỏ chữ đang sửa khỏi ô nhập.
+    pub(super) fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            self.send_error = None;
+            self.clear_draft(cx);
+            cx.notify();
+        }
+    }
+
+    fn clear_draft(&mut self, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| {
+            input.clear(cx);
+            input.set_chips(Vec::new(), cx);
+        });
+        self.pending_mentions.clear();
+        self.suggest.clear();
+    }
+
+    /// Dòng giải thích trên ô nhập khi đang sửa.
+    pub(super) fn edit_hint(&self) -> Option<String> {
+        self.editing.as_ref().map(|_| {
+            if self.client.is_mtproto() {
+                "Đang sửa tin nhắn — Enter để lưu, Esc để huỷ".to_string()
+            } else {
+                "Đang sửa — Enter: thu hồi tin cũ, gửi lại bản mới. Esc: huỷ".to_string()
+            }
+        })
+    }
+
+    /// Lưu bản sửa. Lotus / Telegram sửa tại chỗ; Zalo không có lệnh sửa → thu hồi tin cũ rồi gửi bản mới.
+    fn save_edit(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return self.flash_notice("Tin sửa không được để trống (Esc để huỷ)", cx);
+        }
+        let Some(editing) = self.editing.take() else { return };
+        let mentions = self.build_mentions_json(&text);
+        let kept = self.pending_mentions.clone();
+        self.send_error = None;
+        self.clear_draft(cx);
+        cx.notify();
+        if text == editing.original {
+            return;
+        }
+        let quote = self.resend_quote(&editing.msg);
+        let (client, thread_id, ty) = (self.client.clone(), self.thread_id.clone(), self.ty);
+        let (msg, requested, new_text) = (editing.msg.clone(), thread_id.clone(), text.clone());
+        ui::api(
+            cx,
+            move || {
+                if client.is_mtproto() {
+                    return client.edit_message(&thread_id, ty, &msg.msg_id, &text, &mentions).map_err(|e| (true, e));
+                }
+                // Thu hồi TRƯỚC: không thu hồi được (quá hạn…) thì chưa gửi gì, khỏi thành hai tin.
+                client.undo_message(&thread_id, ty, &msg.msg_id, &msg.cli_msg_id).map_err(|e| (true, e))?;
+                client.send_text(&thread_id, ty, &text, &quote, &mentions).map_err(|e| (false, e))
+            },
+            move |this, result, cx| match result {
+                Ok(_) if this.client.is_mtproto() => this.show_edited(&requested, &editing.msg, &new_text, cx),
+                Ok(_) => {}
+                Err((old_kept, e)) => {
+                    this.send_error = Some(if old_kept {
+                        format!("Không sửa được tin: {}", edit_reason(&e.message))
+                    } else {
+                        format!("Đã thu hồi tin cũ nhưng chưa gửi được bản sửa: {}", e.message)
+                    });
+                    // Trả lại chữ vừa gõ nếu ô nhập còn trống.
+                    if this.thread_id == requested && this.editing.is_none() && this.input.read(cx).is_empty() {
+                        if old_kept {
+                            this.begin_edit(editing, new_text, kept, cx);
+                        } else {
+                            this.input.update(cx, |input, cx| input.set_text(new_text, cx));
+                            this.pending_mentions = kept;
+                        }
+                    }
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    /// Zalo: tin cũ là tin trả lời → bản gửi lại giữ trích dẫn.
+    fn resend_quote(&self, msg: &Message) -> Value {
+        if !msg.has_quote() || self.client.is_mtproto() {
+            return Value::Null;
+        }
+        let id = |k: &str| crate::bridge::jnum_str(&msg.quote, k);
+        let (gid, cid) = (id("globalMsgId"), id("cliMsgId"));
+        match self.loaded.iter().find(|m| is_msg(m, &gid, &cid)) {
+            Some(m) => Self::quote_of(m, m.content.as_str().unwrap_or("")),
+            None => json!({
+                "uidFrom": id("ownerId"), "msgId": gid, "cliMsgId": cid, "ts": msg.quote["ts"],
+                "msgType": "webchat", "content": jstr(&msg.quote, "msg"), "ttl": 0,
+            }),
+        }
+    }
+
+    /// Máy chủ đã nhận bản sửa: hiện ngay nếu sự kiện "tin đã sửa" chưa tới.
+    fn show_edited(&mut self, conv: &str, msg: &Message, text: &str, cx: &mut Context<Self>) {
+        let shown = self.items.iter().any(|i| matches!(i, Item::Message(row) if row.msg.msg_id == msg.msg_id && row.pc.text.trim() == text));
+        if self.thread_id != conv || shown {
+            return;
+        }
+        let mut m = msg.clone();
+        m.r#type = "text".into();
+        m.content = json!(text);
+        m.edited = true;
+        self.apply_edit(&m, cx);
+    }
+
+    /// Nội dung một tin vừa đổi → vẽ lại tại chỗ (giữ cảm xúc, vị trí cuộn).
+    pub fn apply_edit(&mut self, m: &Message, cx: &mut Context<Self>) {
+        if m.conv_id != self.thread_id {
+            return;
+        }
+        for old in self.loaded.iter_mut().filter(|old| is_msg(old, &m.msg_id, "")) {
+            let reactions = std::mem::take(&mut old.reactions);
+            *old = Message { reactions, ..m.clone() };
+        }
+        if self.pins.iter().any(|p| is_msg(p, &m.msg_id, "")) {
+            self.load_pins(cx);
+        }
+        let Some(ix) = self.items.iter().position(|i| matches!(i, Item::Message(row) if is_msg(&row.msg, &m.msg_id, ""))) else { return };
+        let Item::Message(row) = &mut self.items[ix] else { return };
+        let pc = parse_content(m);
+        // Album: chỉ chú thích của một ảnh đổi, lưới ảnh giữ nguyên.
+        row.text = if pc.kind == Kind::Text { pc.text.clone() } else { pc.summary() };
+        row.pc = pc;
+        let reactions = std::mem::take(&mut row.msg.reactions);
+        row.msg = Message { reactions, ..m.clone() };
+        if self.text_sel.as_ref().is_some_and(|s| s.uid == row.uid) {
+            self.text_sel = None;
+        }
+        // Chiều cao dòng có thể đổi → đo lại đúng mục đó.
+        let at_bottom = !self.is_scrolled_up();
+        self.list_state.splice(ix..ix + 1, 1);
+        if at_bottom {
+            self.scroll_to_bottom();
+        }
         cx.notify();
     }
 
@@ -1792,28 +2024,132 @@ impl MessageView {
 
     // ---- chuyển tiếp / thêm thành viên -----------------------------------------------------
 
-    /// Chuyển tiếp: mở dialog danh sách hội thoại (đa chọn) → gửi nội dung tin tới các hội thoại đã chọn.
-    pub(super) fn forward_message_flow(&mut self, uid: u64, cx: &mut Context<Self>) {
-        let Some(row) = self.row(uid) else { return };
-        let text = row.text.clone();
-        let (msg_id, ts) = (row.msg.msg_id.clone(), row.msg.ts);
-        // Nếu là MEDIA (ảnh/gif/video/file) → lấy URL gốc để CHUYỂN TIẾP bằng cách gửi lại (server tải
-        // URL về rồi upload lại: ảnh→photo, video/file→asyncfile). Ổn định hơn mforward.
-        let media_url = match row.pc.kind {
-            Kind::Photo | Kind::Gif | Kind::Video | Kind::File => {
-                jxl_to_jpg(if row.pc.url.is_empty() { &row.pc.thumb_url } else { &row.pc.url })
-            }
-            _ => String::new(),
-        };
-        if media_url.is_empty() && text.is_empty() {
-            return;
+    /// Tin này chuyển tiếp được không. Lotus / Telegram chép tin gốc theo id nên nhận cả tin không có chữ.
+    pub(super) fn can_forward(&self, row: &MsgRow) -> bool {
+        let pc = &row.pc;
+        if row.recalled || row.undone || matches!(pc.kind, Kind::System | Kind::FriendCard | Kind::Call | Kind::Empty) {
+            return false;
         }
+        if self.client.is_mtproto() {
+            return row.msg.msg_id.parse::<i64>().is_ok_and(|id| id > 0);
+        }
+        match pc.kind {
+            Kind::Photo | Kind::Gif | Kind::Video | Kind::File | Kind::Audio => !pc.url.is_empty() || !pc.thumb_url.is_empty(),
+            Kind::Sticker => !pc.sticker_id.is_empty(),
+            _ => !row.text.is_empty(),
+        }
+    }
+
+    /// Thứ cần gửi khi chuyển tiếp dòng này (album ảnh → mọi ảnh của album).
+    fn forward_item(&self, row: &MsgRow) -> ForwardItem {
+        let pc = &row.pc;
+        let mut item = ForwardItem { ids: vec![row.msg.msg_id.clone()], ts: row.msg.ts, ..Default::default() };
+        item.ids.retain(|id| !id.is_empty());
+        if self.client.is_mtproto() {
+            if row.album.is_some() {
+                let mut ids: Vec<String> = self
+                    .loaded
+                    .iter()
+                    .filter(|m| !m.msg_id.is_empty() && parse_content(m).album_id == pc.album_id)
+                    .map(|m| m.msg_id.clone())
+                    .collect();
+                ids.sort_by_key(|id| id.parse::<i64>().unwrap_or(0));
+                ids.dedup();
+                if !ids.is_empty() {
+                    item.ids = ids;
+                }
+            }
+            if matches!(pc.kind, Kind::Text | Kind::Link) {
+                item.text = pc.text.clone();
+            }
+            return item;
+        }
+        match pc.kind {
+            // Gửi lại từ URL gốc (server tải về rồi tải lên lại) — ổn định hơn mforward.
+            Kind::Photo | Kind::Gif | Kind::Video | Kind::File | Kind::Audio => {
+                item.files = match &row.album {
+                    Some((full, _)) => full.iter().map(|url| (url.clone(), String::new())).collect(),
+                    None => vec![(jxl_to_jpg(if pc.url.is_empty() { &pc.thumb_url } else { &pc.url }), pc.file_name.clone())],
+                };
+                if pc.kind == Kind::Photo {
+                    item.text = pc.title.trim().to_string(); // chú thích ảnh
+                }
+            }
+            Kind::Sticker => item.sticker = Some((pc.sticker_id.clone(), pc.sticker_cat_id.clone(), pc.sticker_type.clone())),
+            Kind::Link => {
+                item.text = if pc.url.is_empty() || pc.title.contains(&pc.url) { pc.title.clone() } else { format!("{}\n{}", pc.title, pc.url) };
+                item.text = item.text.trim().to_string();
+            }
+            _ => item.text = row.text.clone(),
+        }
+        item
+    }
+
+    fn select_key(row: &MsgRow) -> SelectKey {
+        let id = if row.msg.msg_id.is_empty() { &row.msg.cli_msg_id } else { &row.msg.msg_id };
+        (row.msg.ts, id.parse().unwrap_or(0), id.clone())
+    }
+
+    pub(super) fn is_selected(&self, row: &MsgRow) -> bool {
+        self.selected.as_ref().is_some_and(|s| s.contains_key(&Self::select_key(row)))
+    }
+
+    /// Vào chế độ chọn nhiều tin, chọn sẵn tin `uid`.
+    pub(super) fn start_select(&mut self, uid: u64, cx: &mut Context<Self>) {
+        self.cancel_edit(cx);
+        self.selected = Some(BTreeMap::new());
+        self.picker_open = false;
+        self.plus_menu_open = false;
+        self.text_sel = None;
+        self.hide_completer(cx);
+        self.toggle_selected(uid, cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_selected(&mut self, uid: u64, cx: &mut Context<Self>) {
+        let Some(row) = self.row(uid).filter(|row| self.can_forward(row)) else { return };
+        let (key, item) = (Self::select_key(row), self.forward_item(row));
+        let Some(selected) = &mut self.selected else { return };
+        if selected.remove(&key).is_none() {
+            if selected.len() >= MAX_FORWARD {
+                return self.flash_notice(format!("Mỗi lượt chuyển tiếp tối đa {MAX_FORWARD} tin"), cx);
+            }
+            selected.insert(key, item);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_select(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// Chuyển tiếp một tin (menu của tin).
+    pub(super) fn forward_message_flow(&mut self, uid: u64, cx: &mut Context<Self>) {
+        let Some(row) = self.row(uid).filter(|row| self.can_forward(row)) else { return };
+        let item = self.forward_item(row);
+        self.forward_items(vec![item], cx);
+    }
+
+    /// Chuyển tiếp các tin đang chọn, theo thứ tự trong hội thoại.
+    pub(super) fn forward_selected(&mut self, cx: &mut Context<Self>) {
+        let items: Vec<ForwardItem> = self.selected.iter().flat_map(|s| s.values().cloned()).collect();
+        if !items.is_empty() {
+            self.forward_items(items, cx);
+        }
+    }
+
+    /// Mở hộp chọn nơi nhận (đa chọn) → gửi. Gửi rồi thì thoát chế độ chọn tin.
+    fn forward_items(&mut self, items: Vec<ForwardItem>, cx: &mut Context<Self>) {
+        let from = self.thread_id.clone();
+        let count = items.len();
+        let title = if count > 1 { format!("Chuyển tiếp {count} tin nhắn") } else { "Chuyển tiếp tin nhắn".to_string() };
 
         // Nạp danh sách hội thoại từ server; mỗi mục checkable, lưu id + type.
         let loader_client = self.client.clone();
         let dialog = cx.new(|cx| {
             PickListDialog::new(
-                "Chuyển tiếp tin nhắn",
+                title,
                 "Chọn hội thoại để chuyển tiếp:",
                 "Chuyển tiếp",
                 "(Chưa có hội thoại nào)",
@@ -1839,37 +2175,24 @@ impl MessageView {
             )
         });
         cx.subscribe(&dialog, move |this, _, result: &PickResult, cx| {
-            // Gom các hội thoại đã chọn theo loại (user/group), rồi forward từng nhóm.
-            let ids = |ty: ThreadType| -> Vec<String> {
-                result.0.iter().filter(|i| i.ty == ty).map(|i| i.id.clone()).collect()
-            };
-            let (user_ids, group_ids) = (ids(ThreadType::User), ids(ThreadType::Group));
-            // reference → đánh dấu tin nguồn (Zalo hiển thị nhãn "đã chuyển tiếp").
-            let reference = if msg_id.is_empty() {
-                Value::Null
-            } else {
-                json!({ "id": msg_id, "ts": ts, "logSrcType": 1, "fwLvl": 1 })
-            };
-            let (client, text, media_url) = (this.client.clone(), text.clone(), media_url.clone());
-            ui::api_detached(cx, move || {
-                if !media_url.is_empty() {
-                    // Gửi LẠI media tới từng hội thoại đã chọn (server tải URL + upload lại).
-                    let atts = vec![media_url];
-                    for id in &user_ids {
-                        let _ = client.send_attachments(id, ThreadType::User, "", &atts);
+            let (client, from, items, targets) = (this.client.clone(), from.clone(), items.clone(), result.0.clone());
+            this.selected = None;
+            this.forwarding += 1;
+            cx.notify();
+            ui::api(
+                cx,
+                move || forward::send_all(&client, &from, &items, &targets),
+                move |this, (ok, failed), cx| {
+                    this.forwarding -= 1;
+                    let text = forward::result_text(count, &ok, &failed);
+                    if failed.is_empty() {
+                        this.flash_notice(text, cx);
+                    } else {
+                        this.send_error = Some(text); // ở lại tới khi bấm ✕
+                        cx.notify();
                     }
-                    for id in &group_ids {
-                        let _ = client.send_attachments(id, ThreadType::Group, "", &atts);
-                    }
-                } else {
-                    if !user_ids.is_empty() {
-                        let _ = client.forward_message(&user_ids, ThreadType::User, &text, &reference);
-                    }
-                    if !group_ids.is_empty() {
-                        let _ = client.forward_message(&group_ids, ThreadType::Group, &text, &reference);
-                    }
-                }
-            });
+                },
+            );
         })
         .detach();
         ui::open_modal(dialog, cx);
@@ -2365,6 +2688,19 @@ impl MessageView {
             self.plus_menu_open = true;
         } else if let Some(text) = what.strip_prefix("type:") {
             self.input.update(cx, |input, cx| input.set_text(text.replace("\\n", "\n"), cx));
+        } else if what == "forward" || what == "select" {
+            // Dev: chuyển tiếp tin mới nhất đang hiện / bắt đầu chọn từ tin đó.
+            let last = self.items.iter().rev().find_map(|i| match i {
+                Item::Message(row) => Some(row.uid),
+                _ => None,
+            });
+            match last {
+                Some(uid) if what == "select" => self.start_select(uid, cx),
+                Some(uid) => self.forward_message_flow(uid, cx),
+                None => {}
+            }
+        } else if what == "edit" {
+            self.edit_last(cx);
         } else if what == "addtogroup" {
             self.add_to_group_flow(cx);
         } else if what == "readers" {
@@ -2499,6 +2835,9 @@ impl MessageView {
     pub(super) fn add_attachments(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if self.thread_id.is_empty() {
             return;
+        }
+        if self.editing.is_some() {
+            return self.flash_notice("Đang sửa tin nhắn — lưu hoặc huỷ trước khi đính kèm tệp", cx);
         }
         self.send_error = None;
         for path in paths {
@@ -2688,6 +3027,7 @@ impl MessageView {
             }
             InputEvent::CursorMoved => self.update_completer(cx),
             InputEvent::Submit => self.send_current_input(cx),
+            InputEvent::UpWhenEmpty => self.edit_last(cx),
             InputEvent::PastedFiles(paths) => self.add_attachments(paths.clone(), cx),
             // Popup gợi ý (@ / /) đang mở: điều hướng bằng bàn phím, nuốt phím để không gửi/di con trỏ.
             InputEvent::Nav(key) => match key {
@@ -2771,6 +3111,9 @@ impl MessageView {
     fn send_current_input(&mut self, cx: &mut Context<Self>) {
         self.hide_completer(cx);
         let text = self.input.read(cx).text().trim().to_string();
+        if self.editing.is_some() {
+            return self.save_edit(text, cx);
+        }
         if (text.is_empty() && self.attachments.is_empty()) || self.thread_id.is_empty() {
             return;
         }
@@ -3127,6 +3470,17 @@ fn is_msg(m: &Message, msg_id: &str, cli_msg_id: &str) -> bool {
     same(&m.msg_id, msg_id) || same(&m.cli_msg_id, cli_msg_id)
 }
 
+/// Lý do máy chủ không cho sửa tin, bằng lời dễ hiểu.
+fn edit_reason(message: &str) -> String {
+    let known = [
+        ("EDIT_TIME_EXPIRED", "đã quá thời hạn sửa tin này"),
+        ("AUTHOR_REQUIRED", "chỉ sửa được tin do bạn gửi"),
+        ("MESSAGE_ID_INVALID", "tin này không sửa được hoặc đã bị xoá"),
+        ("MESSAGE_TOO_LONG", "tin quá dài"),
+    ];
+    known.iter().find(|(code, _)| message.contains(code)).map_or_else(|| message.to_string(), |(_, text)| text.to_string())
+}
+
 /// Phạm vi byte của "từ" quanh vị trí `ix` (tách theo khoảng trắng / dấu câu).
 fn word_at(text: &str, ix: usize) -> (usize, usize) {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
@@ -3164,5 +3518,26 @@ mod add_to_group_tests {
         assert!(super::add_refused(&json!({ "ok": true })).is_ok());
         assert_eq!(super::added_text("An", &["A".into(), "B".into()], &[]), "Đã thêm An vào A, B");
         assert_eq!(super::added_text("An", &["A".into()], &["C (lỗi)".into()]), "Đã thêm An vào A. Không thêm được vào C (lỗi)");
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    #[test]
+    fn explains_edit_errors() {
+        assert_eq!(edit_reason("Telegram: MESSAGE_EDIT_TIME_EXPIRED (400)"), "đã quá thời hạn sửa tin này");
+        assert_eq!(edit_reason("mất mạng"), "mất mạng");
+    }
+
+    #[test]
+    fn quote_keeps_original_content() {
+        let mut m = Message { msg_id: "5".into(), from_id: "7".into(), content: json!("a"), ..Default::default() };
+        let q = MessageView::quote_of(&m, "a");
+        assert_eq!((q["uidFrom"].as_str(), q["msgType"].as_str(), q["content"].as_str()), (Some("7"), Some("webchat"), Some("a")));
+        m.content = json!({ "href": "x" });
+        m.r#type = "chat.photo".into();
+        assert_eq!(MessageView::quote_of(&m, "🖼 Hình ảnh")["content"]["href"], "x");
     }
 }

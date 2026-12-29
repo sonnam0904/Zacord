@@ -79,6 +79,7 @@ pub struct ParsedContent {
     pub sticker_id: String,
     pub sticker_cat_id: String,
     pub sticker_type: String,
+    pub sticker_anim: String, // Lotus / Telegram: tệp hoạt ảnh (.tgs / .webm); ảnh tĩnh nằm ở `url`
 
     // Album ảnh (nhiều ảnh gửi cùng lúc chia sẻ group_layout_id).
     pub album_id: String, // group_layout_id ("" nếu ảnh đơn)

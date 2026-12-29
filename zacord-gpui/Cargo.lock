@@ -5603,6 +5603,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
+name = "tlottie"
+version = "1.0.7"
+source = "git+https://github.com/dkaraush/tlottie?rev=b6488610e87b568b58786af51c06d6c81acc57e1#b6488610e87b568b58786af51c06d6c81acc57e1"
+
+[[package]]
 name = "tokio"
 version = "1.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7294,12 +7299,13 @@ dependencies = [
 
 [[package]]
 name = "zacord-gpui"
-version = "0.9.13"
+version = "0.9.16"
 dependencies = [
  "anyhow",
  "base64",
  "calamine",
  "chrono",
+ "flate2",
  "futures",
  "gpui",
  "gpui_platform",
@@ -7310,6 +7316,7 @@ dependencies = [
  "pulldown-cmark",
  "qrcodegen",
  "serde_json",
+ "tlottie",
  "unicode-segmentation",
  "ureq",
  "winresource",

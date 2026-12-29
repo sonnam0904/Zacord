@@ -13,7 +13,7 @@ use gpui::{
     MouseDownEvent, SharedString, Size, Stateful, StyledText, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
 
-use crate::bridge::{FriendSource, Kind, Reader, ThreadType};
+use crate::bridge::{FriendSource, Kind, Reader, StickerInfo, ThreadType};
 use crate::theme;
 use crate::ui::{audio_player, sticker_anim};
 use crate::ui::images::{self, jxl_to_jpg};
@@ -219,6 +219,7 @@ impl MessageView {
         let tray = self.render_attachment_tray(cx);
         let status = self.render_send_status(cx);
         let overlay_open = self.picker_open || self.plus_menu_open;
+        let select_bar = self.render_select_bar(cx);
 
         div()
             .size_full()
@@ -226,6 +227,18 @@ impl MessageView {
             .flex()
             .flex_col()
             .bg(rgb(theme::BG_CHAT))
+            .when(select_bar.is_some(), |d| d.track_focus(&self.select_focus))
+            // Esc: thôi chọn tin / thôi sửa tin.
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key != "escape" || (this.selected.is_none() && this.editing.is_none()) {
+                    return;
+                }
+                cx.stop_propagation();
+                this.cancel_select(cx);
+                this.cancel_edit(cx);
+                let focus = this.input_focus_handle(cx);
+                window.focus(&focus, cx);
+            }))
             // Kéo-thả file từ trình quản lý file vào khu chat → khay chờ gửi.
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 this.add_attachments(paths.paths().to_vec(), cx)
@@ -294,8 +307,8 @@ impl MessageView {
                 }
                 d.child(bar)
             })
-            // Banner "đang trả lời".
-            .when_some(self.reply.as_ref().map(|(label, _)| label.clone()), |d, label| {
+            // Banner "đang sửa" / "đang trả lời".
+            .when_some(self.edit_hint().or_else(|| self.reply.as_ref().map(|(label, _)| label.clone())), |d, label| {
                 d.child(
                     div()
                         .flex_none()
@@ -328,8 +341,11 @@ impl MessageView {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(theme::BG_BTN_HOVER)))
                                 .child(icons::icon("close", 14.0, theme::TEXT_DIM))
-                                .tooltip(ui::tip("Huỷ trả lời"))
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel_reply(cx))),
+                                .tooltip(ui::tip(if self.editing.is_some() { "Huỷ sửa" } else { "Huỷ trả lời" }))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_edit(cx);
+                                    this.cancel_reply(cx);
+                                })),
                         ),
                 )
             })
@@ -346,8 +362,10 @@ impl MessageView {
                     }),
                 ))
             })
-            // Input bar: [+]  input  [sticker][GIF][emoji] — popup gợi ý nổi ngay phía trên.
-            .child(
+            // Input bar: [+]  input  [sticker][GIF][emoji] — popup gợi ý nổi ngay phía trên. Đang chọn tin → thanh chọn.
+            .map(|d| match select_bar {
+                Some(bar) => d.child(bar),
+                None => d.child(
                 div()
                     .flex_none()
                     .relative()
@@ -437,7 +455,8 @@ impl MessageView {
                                 |this, _, window, cx| this.toggle_picker(PickerTab::Emoji, window, cx),
                             ))),
                     ),
-            )
+            ),
+            })
             .children(menu)
     }
 
@@ -732,6 +751,7 @@ impl MessageView {
                 };
                 (text, theme::TEXT_MUTED)
             }
+            _ if self.forwarding > 0 => ("Đang chuyển tiếp…".into(), theme::TEXT_MUTED),
             _ => match &self.send_notice {
                 Some(notice) => (notice.clone(), theme::GREEN),
                 None => return None,
@@ -1171,6 +1191,8 @@ impl MessageView {
         let grouped = row.grouped;
         let flashing = self.flash_uid == Some(uid);
         let from_id = row.msg.from_id.clone();
+        let selectable = self.selected.is_some() && self.can_forward(row);
+        let picked = selectable && self.is_selected(row);
         let faded = row.undone || (row.recalled && row.pc.kind != Kind::Empty);
 
         // Gutter trái: avatar (tin đầu) hoặc giờ gửi (tin gộp, chỉ hiện khi hover vào row).
@@ -1293,6 +1315,10 @@ impl MessageView {
                     .child(emoji("🚫", 12.0))
                     .child("Đã thu hồi"),
             );
+        }
+
+        if row.msg.edited && !faded {
+            col = col.child(div().text_size(px(11.)).text_color(rgb(theme::TEXT_DIM)).child("(đã chỉnh sửa)"));
         }
 
         // Chip cảm xúc dưới nội dung (kiểu Discord): [emoji số người]. Chip có cảm xúc của MÌNH → viền +
@@ -1425,11 +1451,77 @@ impl MessageView {
                             this.open_menu(uid, MenuKind::Context, event.position, cx)
                         }),
                     )
+                    .when(self.selected.is_some(), |d| d.child(Self::select_box(selectable, picked)))
                     .child(gutter)
                     .child(col)
-                    .child(self.render_action_bar(row, cx)),
+                    .map(|d| match self.selected {
+                        None => d.child(self.render_action_bar(row, cx)),
+                        // Đang chọn tin: lớp phủ nhận mọi cú bấm trên dòng (không mở ảnh / link bên dưới).
+                        Some(_) => d.child(
+                            div()
+                                .id(("msg-pick", key))
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(4.))
+                                .occlude()
+                                .when(picked, |d| d.bg(theme::alpha(theme::BLURPLE, 0.16)))
+                                .when(selectable, |d| {
+                                    d.cursor_pointer()
+                                        .when(!picked, |d| d.hover(|s| s.bg(theme::alpha(theme::WHITE, 0.04))))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_selected(uid, cx)))
+                                }),
+                        ),
+                    }),
             )
             .into_any_element()
+    }
+
+    /// Ô đánh dấu ở đầu dòng khi đang chọn tin; tin không chuyển tiếp được thì để trống chỗ.
+    fn select_box(selectable: bool, picked: bool) -> Div {
+        div()
+            .size(px(20.))
+            .mt(px(2.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .when(selectable, |d| d.border_1().border_color(rgb(if picked { theme::BLURPLE } else { theme::TEXT_FAINT })))
+            .when(picked, |d| d.bg(rgb(theme::BLURPLE)).child(icons::icon("check", 14.0, theme::WHITE)))
+    }
+
+    /// Thanh thay ô nhập khi đang chọn tin: [✕] Đã chọn N tin … [Chuyển tiếp].
+    fn render_select_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = self.selected.as_ref()?.len();
+        let label = if count == 0 { "Bấm vào tin nhắn để chọn".to_string() } else { format!("Đã chọn {count} tin nhắn") };
+        Some(
+            div()
+                .flex_none()
+                .px(px(16.))
+                .pb(px(24.))
+                .child(
+                    div()
+                        .min_h(px(INPUT_H))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme::BG_INPUT))
+                        .child(ui::icon_button("select-cancel", "close", "Thôi chọn (Esc)").on_click(cx.listener(|this, _, window, cx| {
+                            this.cancel_select(cx);
+                            let focus = this.input_focus_handle(cx);
+                            window.focus(&focus, cx);
+                        })))
+                        .child(div().flex_1().min_w_0().truncate().text_color(rgb(theme::TEXT)).child(SharedString::from(label)))
+                        .child(
+                            ui::primary_button("select-forward", "Chuyển tiếp")
+                                .when(count == 0, |b| b.opacity(0.5))
+                                .on_click(cx.listener(|this, _, _, cx| this.forward_selected(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Thanh action nổi của một tin (hiện khi rê chuột): [❤️👍🤣😮😢😡][😀+ thêm][↩ trả lời][⋯].
@@ -1669,7 +1761,7 @@ impl MessageView {
     /// Dò "@<tên thành viên>" trong text → (đoạn byte, uid). Tên dài được thử trước (tránh khớp nhầm
     /// tên ngắn là tiền tố của tên dài).
     /// Tin có sẵn danh sách tag từ server (Lotus) → dò lần lượt từng đoạn tên trong text.
-    fn mention_ranges(&self, msg: &crate::bridge::Message, text: &str) -> Vec<(Range<usize>, String)> {
+    pub(super) fn mention_ranges(&self, msg: &crate::bridge::Message, text: &str) -> Vec<(Range<usize>, String)> {
         let mut out = Vec::new();
         if !msg.mentions.is_empty() {
             let mut i = 0;
@@ -2258,6 +2350,11 @@ impl MessageView {
 
             Kind::Link => self.render_link(row, cx),
 
+            // Lotus / Telegram: tin mang sẵn ảnh và tệp hoạt ảnh.
+            Kind::Sticker if !pc.url.is_empty() || !pc.sticker_anim.is_empty() => {
+                let info = StickerInfo { url: pc.url.clone(), anim_url: pc.sticker_anim.clone(), ..Default::default() };
+                sticker_anim::sticker(("sticker-anim", key), &info, sticker_anim::SIDE as f32, cx)
+            }
             Kind::Sticker => match self.sticker_urls.get(&pc.sticker_id) {
                 Some(info) => sticker_anim::sticker(("sticker-anim", key), info, 110.0, cx),
                 None => div()
@@ -2882,6 +2979,7 @@ impl MessageView {
         // Ghim: tin đã lên máy chủ (có id), không phải dòng hệ thống / tin đã thu hồi.
         let pinned = self.is_pinned(&row.msg);
         let can_pin = has_ids && !matches!(row.pc.kind, Kind::System | Kind::Empty);
+        let can_forward = self.can_forward(row);
         let private_native = self.client.has_private_pins(self.ty);
         let can_see_readers = has_ids && self.read_state.supported && self.is_mine(&row.msg) && !matches!(row.pc.kind, Kind::System | Kind::Call);
         // Thu hồi: chỉ tin của mình; tin báo cuộc gọi không thu hồi được.
@@ -2984,8 +3082,15 @@ impl MessageView {
                     window.focus(&focus, cx);
                         },
                     )))
-                    .child(Self::menu_item("menu-forward", "forward", "Chuyển tiếp", has_text).when(has_text, |d| {
+                    .child(Self::menu_item("menu-forward", "forward", "Chuyển tiếp", can_forward).when(can_forward, |d| {
                         d.on_click(act!(cx, move |this: &mut Self, cx: &mut Context<Self>| this.forward_message_flow(uid, cx)))
+                    }))
+                    .child(Self::menu_item("menu-select", "select", "Chọn Nhiều Tin Nhắn", can_forward).when(can_forward, |d| {
+                        d.on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_menu(cx);
+                            this.start_select(uid, cx);
+                            window.focus(&this.select_focus.clone(), cx);
+                        }))
                     }))
                     .child(Self::menu_separator())
                     .child(Self::menu_item("menu-copy", "copy", copy_label, has_text).when(has_text, |d| {

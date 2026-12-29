@@ -2144,9 +2144,17 @@ async fn forward_message(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let thread_ids = b.get("threadIds").cloned().unwrap_or(Value::Null);
+    let mut thread_ids = b.get("threadIds").cloned().unwrap_or(Value::Null);
     if !thread_ids.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
         return bad_request("Missing required parameter: threadIds");
+    }
+    // DM có thể đang dùng id NGẮN (backup) nhưng Zalo cần `userId` DÀI — như `send_message`.
+    if !is_group(&b) {
+        for id in thread_ids.as_array_mut().into_iter().flatten() {
+            if let Some(long) = state.store.resolve_user_send_id(id.as_str().unwrap_or_default()).await {
+                *id = json!(long);
+            }
+        }
     }
     // MEDIA forward: body kèm `mediaInfo` (object nội dung gốc) + `mediaType` (số). Khi KHÔNG có
     // mediaInfo thì cần `message` (text forward).

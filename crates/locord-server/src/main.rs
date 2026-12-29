@@ -62,7 +62,7 @@ impl State {
         self.next_id += 1;
         json!({
             "convId": conv, "threadType": if group { 1 } else { 0 },
-            "msgId": format!("m{}", self.next_id), "cliMsgId": format!("c{}", self.next_id),
+            "msgId": self.next_id.to_string(), "cliMsgId": format!("c{}", self.next_id),
             "fromId": from, "type": "text", "content": text, "ts": ts,
             "name": self.user_name(from), "avatar": "", "reactions": [],
         })
@@ -272,6 +272,35 @@ fn respond(mut stream: &TcpStream, status: &str, body: &Value) {
     );
 }
 
+/// Sticker động mẫu (Lottie): ô vuông vừa chạy ngang vừa xoay.
+fn demo_sticker_lottie() -> Value {
+    let still = |v: Value| json!({ "a": 0, "k": v });
+    let ease = json!({ "x": [0.5], "y": [0.5] });
+    let key = |t: i32, s: Value| json!({ "t": t, "s": s, "i": ease, "o": ease });
+    json!({ "v": "5.5.2", "fr": 60, "ip": 0, "op": 120, "w": 512, "h": 512, "layers": [{ "ty": 4, "ip": 0, "op": 120, "st": 0,
+        "ks": { "o": still(json!(100)), "r": { "a": 1, "k": [key(0, json!([0])), key(120, json!([360]))] },
+                "p": { "a": 1, "k": [key(0, json!([130, 256])), key(60, json!([380, 256])), key(120, json!([130, 256]))] },
+                "a": still(json!([0, 0])), "s": still(json!([100, 100])) },
+        "shapes": [{ "ty": "gr", "it": [
+            { "ty": "rc", "p": still(json!([0, 0])), "s": still(json!([180, 180])), "r": still(json!(30)) },
+            { "ty": "fl", "c": still(json!([0.35, 0.4, 0.95, 1])), "o": still(json!(100)) },
+            { "ty": "tr", "p": still(json!([0, 0])), "a": still(json!([0, 0])), "s": still(json!([100, 100])), "r": still(json!(0)), "o": still(json!(100)) }] }] }] })
+}
+
+/// Sticker mẫu của bản demo: hình tròn màu theo số thứ tự, nền trong suốt.
+fn demo_sticker_png(mut stream: &TcpStream, n: u32) {
+    let color = [(n * 67 % 200 + 55) as u8, (n * 131 % 200 + 55) as u8, (n * 37 % 200 + 55) as u8, 255];
+    let img = image::RgbaImage::from_fn(128, 128, |x, y| {
+        let d = (x as i32 - 64).pow(2) + (y as i32 - 64).pow(2);
+        image::Rgba(if d < 60 * 60 { color } else { [0; 4] })
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    let _ = img.write_to(&mut png, image::ImageFormat::Png);
+    let body = png.into_inner();
+    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    let _ = stream.write_all(&body);
+}
+
 fn sse_head(mut stream: &TcpStream) -> bool {
     stream
         .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")
@@ -311,6 +340,8 @@ fn handle(stream: TcpStream, state: Shared) {
 
     match (req.method.as_str(), segs.as_slice()) {
         ("GET", ["healthz"]) => respond(&stream, "200 OK", &json!({ "ok": true, "mode": "demo" })),
+        ("GET", ["demo-sticker", "anim"]) => respond(&stream, "200 OK", &demo_sticker_lottie()),
+        ("GET", ["demo-sticker", n]) => demo_sticker_png(&stream, n.parse().unwrap_or(0)),
         // Đăng nhập: bản demo cấp phiên ngay (bản thật sẽ là auth.loginNative / QR của Lotus).
         ("GET", ["session", "register"]) => {
             if sse_head(&stream) {
@@ -506,6 +537,40 @@ fn route(stream: &TcpStream, state: &Shared, req: &Request, rest: &[&str], q: &d
                 }
             }
         }
+        ("POST", ["forward-message"]) => {
+            // Lotus / Telegram gửi `messages` + `fromThreadId`; Zalo gửi thẳng chữ ở `message`.
+            let sources: Vec<(Value, String)> = match b["messages"].as_array() {
+                Some(list) => list
+                    .iter()
+                    .filter_map(|m| st.find_msg(s(b, "fromThreadId"), s(m, "msgId"), "").map(|m| m.clone()))
+                    .map(|m| (m["name"].clone(), m["content"].as_str().unwrap_or("").to_string()))
+                    .collect(),
+                None => vec![(Value::Null, s(b, "message").to_string())],
+            };
+            let targets: Vec<String> = b["threadIds"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+            let mut errors = Vec::new();
+            for to in &targets {
+                for (name, text) in &sources {
+                    let Some(mut msg) = st.push(to, ME, text, now_ms()) else {
+                        errors.push(format!("{to}: không tìm thấy hội thoại"));
+                        break;
+                    };
+                    if name.is_string() {
+                        msg["forwardFrom"] = name.clone();
+                        let id = msg["msgId"].as_str().unwrap_or("").to_string();
+                        if let Some(m) = st.find_msg(to, &id, "") {
+                            *m = msg.clone();
+                        }
+                    }
+                    st.broadcast("message", &msg);
+                }
+            }
+            if errors.len() == targets.len() {
+                drop(st);
+                return respond(stream, "404 Not Found", &json!({ "error": errors.join("; ") }));
+            }
+            json!({ "ok": true, "errors": errors })
+        }
         ("POST", ["send-reaction"]) => {
             let (tid, mid, cid) = (s(b, "threadId").to_string(), s(b, "msgId").to_string(), s(b, "cliMsgId").to_string());
             let reactions = if b["remove"].as_bool().unwrap_or(false) {
@@ -521,6 +586,52 @@ fn route(stream: &TcpStream, state: &Shared, req: &Request, rest: &[&str], q: &d
                 st.broadcast("reaction", &json!({ "convId": tid, "msgId": msg_id, "cliMsgId": cli, "reactions": reactions }));
             }
             json!({ "ok": true })
+        }
+        ("POST", ["edit-message"]) => {
+            let (tid, mid, text) = (s(b, "threadId").to_string(), s(b, "msgId").to_string(), s(b, "message").to_string());
+            // Demo: bản sửa có chữ "fail" bị từ chối → thử được thông báo ở GUI.
+            let edited = st.find_msg(&tid, &mid, "").filter(|m| m["fromId"] == ME && !text.contains("fail")).map(|m| {
+                m["content"] = json!(text);
+                m["edited"] = json!(true);
+                m.clone()
+            });
+            let Some(edited) = edited else {
+                drop(st);
+                return respond(stream, "502 Bad Gateway", &json!({ "error": "MESSAGE_EDIT_TIME_EXPIRED" }));
+            };
+            st.broadcast("edited", &edited);
+            json!({ "ok": true })
+        }
+        // Hai bộ sticker mẫu (ảnh vẽ tại chỗ); bộ thứ hai không có ảnh đại diện.
+        ("POST", ["media"]) if s(b, "kind").starts_with("sticker") => {
+            let base = stream.local_addr().map(|a| format!("http://{a}")).unwrap_or_default();
+            let pick = |ids: std::ops::Range<u32>, set: &str| -> Vec<Value> {
+                ids.map(|n| json!({ "id": n.to_string(), "cateId": set, "type": "1", "stickerUrl": format!("{base}/demo-sticker/{n}"),
+                    "animUrl": if n % 2 == 0 { format!("{base}/demo-sticker/anim") } else { String::new() } })).collect()
+            };
+            json!({ "data": match (s(b, "kind"), s(b, "id")) {
+                ("stickerCategories", _) => json!([{ "id": "1:1", "name": "Bộ mẫu A", "iconUrl": format!("{base}/demo-sticker/1") }, { "id": "2:1", "name": "Bộ mẫu B", "iconUrl": "" }]),
+                ("stickerCategory", "2:1") => json!(pick(20..26, "2:1")),
+                ("stickerRecent", _) => json!(pick(3..5, "1:1")),
+                _ => json!(pick(1..13, "1:1")),
+            } })
+        }
+        ("POST", ["send-sticker"]) => {
+            let url = stream.local_addr().map(|a| format!("http://{a}/demo-sticker/{}", s(b, "stickerId"))).unwrap_or_default();
+            let tid = s(b, "threadId").to_string();
+            let Some(mut msg) = st.push(&tid, ME, "", now_ms()) else {
+                drop(st);
+                return respond(stream, "404 Not Found", &json!({ "error": "Không tìm thấy hội thoại." }));
+            };
+            msg["type"] = json!("photo");
+            let anim = if s(b, "stickerId").parse().is_ok_and(|n: u32| n % 2 == 0) { format!("{}/anim", url.rsplit_once('/').map_or("", |u| u.0)) } else { String::new() };
+            msg["content"] = json!({ "url": url, "thumb": url, "width": 160, "height": 160, "caption": "", "sticker": true, "anim": anim });
+            let id = msg["msgId"].as_str().unwrap_or("").to_string();
+            if let Some(m) = st.find_msg(&tid, &id, "") {
+                *m = msg.clone();
+            }
+            st.broadcast("message", &msg);
+            json!({ "ok": true, "msgId": id, "cliMsgId": msg["cliMsgId"] })
         }
         ("POST", ["undo-message"]) => {
             let (tid, mid, cid) = (s(b, "threadId").to_string(), s(b, "msgId").to_string(), s(b, "cliMsgId").to_string());

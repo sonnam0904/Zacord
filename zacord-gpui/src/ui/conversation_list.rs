@@ -679,6 +679,15 @@ impl ConversationList {
         cx.notify();
     }
 
+    /// Tin cuối của hội thoại vừa được sửa → đổi preview, giữ nguyên vị trí và số chưa đọc.
+    pub fn apply_edit(&mut self, m: &Message, cx: &mut Context<Self>) {
+        let preview = Self::preview_for(m);
+        if let Some(row) = self.row_mut(&m.conv_id).filter(|row| row.ts == m.ts) {
+            row.preview = preview;
+            cx.notify();
+        }
+    }
+
     /// Tin mới realtime → cập nhật preview + đưa lên đầu (giữ nguyên tên/avatar hội thoại).
     /// `incr_unread`: tăng badge chưa đọc (khi hội thoại không đang mở).
     pub fn bump_conversation(&mut self, m: &Message, incr_unread: bool, cx: &mut Context<Self>) {

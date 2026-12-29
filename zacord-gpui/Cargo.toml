@@ -1,6 +1,6 @@
 [package]
 name = "zacord-gpui"
-version = "0.9.13"
+version = "0.9.16"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Zacord — Zalo client with a Discord-style UI (GPUI port of the Qt6 frontend)"
@@ -30,6 +30,9 @@ image = { version = "0.25", default-features = false }
 ureq = { version = "2", features = ["json"] }
 # prctl(PR_SET_PDEATHSIG) cho tiến trình mpv của trình phát âm thanh.
 libc = "0.2"
+# Sticker động của Telegram / Lotus: .tgs = Lottie nén gzip. tlottie (MIT, không phụ thuộc gì) chưa có trên crates.io.
+tlottie = { git = "https://github.com/dkaraush/tlottie", rev = "b6488610e87b568b58786af51c06d6c81acc57e1" }
+flate2 = "1"
 log = "0.4"
 qrcodegen = "1.8"
 calamine = { version = "0.38.0", features = ["dates"] }
