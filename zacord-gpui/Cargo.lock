@@ -7299,7 +7299,7 @@ dependencies = [
 
 [[package]]
 name = "zacord-gpui"
-version = "0.9.19"
+version = "0.9.20"
 dependencies = [
  "anyhow",
  "base64",

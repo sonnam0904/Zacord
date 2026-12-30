@@ -154,6 +154,31 @@ pub(super) struct MemberEntry {
     pub name: String,
     pub avatar: String,
     pub username: String,
+    /// Có trong danh sách thành viên của nhóm đang mở (false = chỉ có trong danh bạ).
+    pub in_group: bool,
+}
+
+/// Số dòng gợi ý @ tối đa, và số dòng giữ cho người ngoài nhóm khi cả hai khối đều dài.
+const MENTION_MAX: usize = 8;
+const MENTION_OUTSIDE_MIN: usize = 3;
+
+/// Lọc người theo `query` rồi chia hai khối (trong nhóm, ngoài nhóm). `senders` = người đã nhắn trong hội thoại,
+/// tính là trong nhóm.
+fn split_mentions<'a>(members: &'a [MemberEntry], senders: &HashSet<String>, query: &str) -> (Vec<&'a MemberEntry>, Vec<&'a MemberEntry>) {
+    let q = query.to_lowercase();
+    let (mut inside, mut outside): (Vec<_>, Vec<_>) = members
+        .iter()
+        .filter(|m| q.is_empty() || m.label().to_lowercase().contains(&q) || m.username.to_lowercase().contains(&q))
+        .partition(|m| m.in_group || senders.contains(&m.uid));
+    inside.truncate(MENTION_MAX - outside.len().min(MENTION_OUTSIDE_MIN));
+    outside.truncate(MENTION_MAX - inside.len());
+    (inside, outside)
+}
+
+impl MemberEntry {
+    fn label(&self) -> &str {
+        if self.name.is_empty() { &self.uid } else { &self.name }
+    }
 }
 
 /// Lệnh / = một "tin nhắn nhanh" (quick message) của tài khoản Zalo: gõ /keyword → chèn `content`.
@@ -310,6 +335,8 @@ pub struct MessageView {
     pub(super) members: Vec<MemberEntry>,
     members_loaded: bool,
     members_loading: bool,
+    /// Máy chủ trả ĐỦ thành viên nhóm (nhóm đông / siêu nhóm Lotus: chỉ một phần hoặc không có).
+    members_complete: bool,
     commands: Vec<SlashCommand>,
     commands_loaded: bool,
     commands_loading: bool,
@@ -477,6 +504,7 @@ impl MessageView {
             members: Vec::new(),
             members_loaded: false,
             members_loading: false,
+            members_complete: false,
             commands: Vec::new(),
             commands_loaded: false,
             commands_loading: false,
@@ -728,6 +756,7 @@ impl MessageView {
             self.members.clear();
             self.members_loaded = false;
             self.members_loading = false;
+            self.members_complete = false;
             self.pending_mentions.clear();
             self.input.update(cx, |input, cx| input.set_chips(Vec::new(), cx));
             self.suggest.clear();
@@ -3211,11 +3240,12 @@ impl MessageView {
     }
 
     /// Gộp candidate theo uid (ưu tiên entry có tên/avatar; cập nhật nếu nguồn sau đầy đủ hơn).
-    fn add_member(&mut self, uid: String, name: String, avatar: String) {
+    fn add_member(&mut self, uid: String, name: String, avatar: String, in_group: bool) {
         if uid.is_empty() {
             return;
         }
         if let Some(entry) = self.members.iter_mut().find(|e| e.uid == uid) {
+            entry.in_group |= in_group;
             if entry.name.is_empty() && !name.is_empty() {
                 entry.name = name;
             }
@@ -3224,7 +3254,7 @@ impl MessageView {
             }
             return;
         }
-        self.members.push(MemberEntry { uid, name, avatar, username: String::new() });
+        self.members.push(MemberEntry { uid, name, avatar, username: String::new(), in_group });
     }
 
     /// Nạp thành viên cho @: danh bạ (luôn) + thành viên nhóm (nếu là nhóm). Lười, 1 lần/thread.
@@ -3250,11 +3280,14 @@ impl MessageView {
                     return;
                 }
                 for c in contacts {
-                    this.add_member(c.user_id, c.display_name, c.avatar);
+                    this.add_member(c.user_id, c.display_name, c.avatar, false);
                 }
                 if let Some(group) = group {
-                    for m in jarr(&group, "members") {
-                        this.add_member(jstr(m, "userId"), jstr(m, "displayName"), jstr(m, "avatar"));
+                    let list = jarr(&group, "members");
+                    let total = group.get("totalMember").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    this.members_complete = !list.is_empty() && list.len() >= total;
+                    for m in list {
+                        this.add_member(jstr(m, "userId"), jstr(m, "displayName"), jstr(m, "avatar"), true);
                     }
                 }
                 this.members_loaded = true;
@@ -3329,27 +3362,52 @@ impl MessageView {
     }
 
     fn show_mention_completer(&mut self, query: &str, cx: &mut Context<Self>) {
-        let q = query.to_lowercase();
         // Ghi chú: KHÔNG hỗ trợ "@Tất cả" (uid -1) vì server lọc uid chỉ giữ chữ số → "-1" hỏng thành "1".
-        let items: Vec<CompletionItem> = self
-            .members
-            .iter()
-            .filter_map(|m| {
-                let name = if m.name.is_empty() { m.uid.clone() } else { m.name.clone() };
-                if !q.is_empty() && !name.to_lowercase().contains(&q) && !m.username.to_lowercase().contains(&q) {
-                    return None;
+        let item = |m: &MemberEntry| CompletionItem {
+            title: format!("@{}", m.label()),
+            subtitle: m.username.clone(),
+            avatar_url: m.avatar.clone(),
+            avatar_seed: m.label().to_string(),
+            payload: m.uid.clone(),
+            ..Default::default()
+        };
+        if self.ty == ThreadType::Group {
+            // Chưa nạp xong thì chưa biết ai trong nhóm → đợi, khỏi xếp nhầm khối.
+            if !self.members_loaded {
+                return self.present_completer("", Vec::new(), cx);
+            }
+            // Danh sách thành viên thiếu → bù bằng những người đã nhắn trong hội thoại.
+            let mut senders = HashSet::new();
+            if !self.members_complete {
+                let seen: Vec<_> = self
+                    .loaded
+                    .iter()
+                    .filter(|m| !m.from_id.is_empty() && m.r#type != "service")
+                    // `color_id` = id chuẩn: tin Zalo có thể mang uid ngắn, danh bạ dùng id dài.
+                    .map(|m| (if m.color_id.is_empty() { &m.from_id } else { &m.color_id }, m))
+                    .map(|(uid, m)| (uid.clone(), m.sender_name.clone(), m.sender_avatar.clone()))
+                    .collect();
+                for (uid, name, avatar) in seen {
+                    if senders.insert(uid.clone()) {
+                        self.add_member(uid, name, avatar, false);
+                    }
                 }
-                Some(CompletionItem {
-                    title: format!("@{name}"),
-                    subtitle: m.username.clone(),
-                    avatar_url: m.avatar.clone(),
-                    avatar_seed: name,
-                    icon: String::new(),
-                    payload: m.uid.clone(),
-                })
-            })
-            .take(8)
-            .collect();
+            }
+            let (inside, outside) = split_mentions(&self.members, &senders, query);
+            let mut items: Vec<CompletionItem> = inside.into_iter().map(item).collect();
+            if let Some(first) = items.first_mut() {
+                first.section = "Trong nhóm này".into();
+            }
+            let split = items.len();
+            items.extend(outside.into_iter().map(item));
+            if let Some(first) = items.get_mut(split) {
+                first.section = if self.members_complete { "Không ở trong nhóm này" } else { "Chưa rõ có trong nhóm không" }.into();
+            }
+            return self.present_completer("", items, cx);
+        }
+        // Chat 1-1: chọn người trong danh bạ để gửi danh thiếp.
+        let (_, contacts) = split_mentions(&self.members, &HashSet::new(), query);
+        let items = contacts.into_iter().map(item).collect();
         self.present_completer("Thành viên", items, cx);
     }
 
@@ -3547,5 +3605,44 @@ mod edit_tests {
         m.content = json!({ "href": "x" });
         m.r#type = "chat.photo".into();
         assert_eq!(MessageView::quote_of(&m, "🖼 Hình ảnh")["content"]["href"], "x");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(uid: &str, name: &str, in_group: bool) -> MemberEntry {
+        MemberEntry { uid: uid.into(), name: name.into(), in_group, ..Default::default() }
+    }
+
+    fn uids(list: &[&MemberEntry]) -> Vec<String> {
+        list.iter().map(|m| m.uid.clone()).collect()
+    }
+
+    #[test]
+    fn mentions_split_by_group() {
+        let people = [person("1", "Đức Anh", false), person("2", "Đức Minh", true), person("3", "Sang", true), person("4", "", false)];
+        let none = HashSet::new();
+        let (inside, outside) = split_mentions(&people, &none, "đức");
+        assert_eq!((uids(&inside), uids(&outside)), (vec!["2".to_string()], vec!["1".to_string()]));
+        // Đã nhắn trong hội thoại → tính là trong nhóm; chưa có tên → tìm theo id.
+        let (inside, outside) = split_mentions(&people, &HashSet::from(["1".to_string()]), "");
+        assert_eq!((uids(&inside), uids(&outside)), (vec!["1".into(), "2".into(), "3".into()], vec!["4".to_string()]));
+    }
+
+    #[test]
+    fn mention_blocks_share_the_rows() {
+        let many = |n: usize, in_group: bool| (0..n).map(move |i| person(&format!("{in_group}{i}"), "a", in_group));
+        let sizes = |inside: usize, outside: usize| {
+            let people: Vec<_> = many(inside, true).chain(many(outside, false)).collect();
+            let (a, b) = split_mentions(&people, &HashSet::new(), "");
+            (a.len(), b.len())
+        };
+        assert_eq!(sizes(20, 20), (5, 3));
+        assert_eq!(sizes(20, 1), (7, 1));
+        assert_eq!(sizes(20, 0), (8, 0));
+        assert_eq!(sizes(2, 20), (2, 6));
+        assert_eq!(sizes(0, 20), (0, 8));
     }
 }

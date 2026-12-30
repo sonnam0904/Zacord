@@ -18,6 +18,7 @@ pub struct CompletionItem {
     pub avatar_seed: String, // seed fallback chữ cái
     pub icon: String,        // glyph trong ô vuông (lệnh) khi không có avatar
     pub payload: String,     // uid / tên lệnh — trả về khi chọn
+    pub section: String,     // khác rỗng: dòng này mở đầu một khối, tiêu đề khối nằm ngay trên nó
 }
 
 #[derive(Default)]
@@ -87,6 +88,7 @@ impl CompletionPopup {
         }
         if !self.items.is_empty() {
             h += self.items.len() as f32 * (ROW_H + 1.0) - 1.0;
+            h += self.items.iter().filter(|i| !i.section.is_empty()).count() as f32 * (HEADER_H + 1.0);
         }
         h
     }
@@ -109,20 +111,26 @@ impl CompletionPopup {
             .rounded(px(8.))
             .shadow_lg()
             .occlude();
+        let header = |text: &str| {
+            div()
+                .h(px(HEADER_H))
+                .flex_none()
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .text_size(px(12.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(SharedString::from(text.to_uppercase()))
+        };
         if !self.header.is_empty() {
-            popup = popup.child(
-                div()
-                    .h(px(HEADER_H))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child(SharedString::from(self.header.to_uppercase())),
-            );
+            popup = popup.child(header(&self.header));
         }
         for (ix, item) in self.items.iter().enumerate() {
+            if !item.section.is_empty() {
+                // Từ khối thứ hai: vạch ngăn với khối trên.
+                popup = popup.child(header(&item.section).when(ix > 0, |d| d.border_t_1().border_color(rgb(theme::BORDER))));
+            }
             let active = ix == self.selected;
             let lead: Option<AnyElement> = if !item.avatar_url.is_empty() || !item.avatar_seed.is_empty() {
                 Some(images::avatar(&item.avatar_url, &item.avatar_seed, 24.0, cx))

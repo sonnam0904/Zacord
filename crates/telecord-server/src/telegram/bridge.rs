@@ -3314,7 +3314,10 @@ impl Telegram {
                 respond(&stream, "200 OK", &json!({ "pinned": pinned }))
             }
             ("GET", ["session", _, "groups", gid]) => reply(self.group_full(gid).map(|(info, _)| info)),
-            ("GET", ["session", _, "group", gid, "members"]) => reply(self.group_full(gid).map(|(_, members)| json!({ "members": members }))),
+            ("GET", ["session", _, "group", gid, "members"]) => reply(self.group_full(gid).map(|(info, members)| {
+                // Nhóm đông chỉ lấy được một phần → kèm tổng số để GUI biết danh sách có đủ không.
+                json!({ "members": members, "totalMember": info["totalMember"] })
+            })),
             ("GET", ["session", _, "group", gid, "invite-link"]) => reply(self.invite_link(gid).map(|link| json!({ "link": link }))),
             ("POST", ["session", _, "group-member", "add"]) => {
                 let ids: Vec<i64> = b["memberIds"].as_array().into_iter().flatten().map(i64v).collect();
