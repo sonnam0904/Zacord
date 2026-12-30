@@ -2586,7 +2586,15 @@ impl MessageView {
             return;
         }
         let (client, thread_id, ty) = (self.client.clone(), self.thread_id.clone(), self.ty);
-        ui::api_detached(cx, move || client.undo_message(&thread_id, ty, &msg_id, &cli_msg_id));
+        let requested = thread_id.clone();
+        ui::api(cx, move || client.undo_message(&thread_id, ty, &msg_id, &cli_msg_id), move |this, result, cx| {
+            if let Err(e) = result {
+                log::warn!("thu hồi: {}", e.message);
+                if this.thread_id == requested {
+                    this.flash_notice(format!("Không thu hồi được tin: {}", e.message), cx);
+                }
+            }
+        });
     }
 
     /// Popup "Chi tiết tin nhắn": hiển thị đủ ID cho cả người gửi và hội thoại.

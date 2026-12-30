@@ -505,6 +505,47 @@ mod tests {
         assert!(!t.cache.lock().unwrap().is_outside("-8"));
     }
 
+    /// Tin trả lời vừa gửi (máy chủ xác nhận bằng gói rút gọn) vẫn có khối trích dẫn.
+    #[test]
+    fn sent_reply_keeps_quote() {
+        use serde_json::json;
+        let t = super::Lotus::for_test();
+        let (tx, rx) = std::sync::mpsc::channel();
+        t.subscribers.lock().unwrap().push(tx);
+        t.message_json(&json!({ "_": "message", "id": 20, "from_id": 7, "to_id": { "_": "peerUser", "user_id": 1 }, "date": 90, "message": "câu hỏi" }));
+        t.emit_sent("7", "trả lời", &json!({ "_": "updateShortSentMessage", "id": 21, "date": 100 }), 20);
+        let frame = rx.try_iter().find(|f| f.starts_with("event: message\n")).unwrap();
+        let j: serde_json::Value = serde_json::from_str(frame.split("data: ").nth(1).unwrap().trim()).unwrap();
+        assert_eq!((&j["quote"]["globalMsgId"], &j["quote"]["msg"]), (&json!("20"), &json!("câu hỏi")));
+    }
+
+    #[test]
+    fn recall_layout_and_event() {
+        use serde_json::json;
+        let bytes = |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        assert_eq!(super::delete_query(&super::Peer::Chat { id: 8 }, 5), bytes(&[0xe58e95d2, 1, super::VECTOR, 1, 5]));
+        let channel = super::Peer::Channel { id: 9, hash: 6, ty: 2, board: String::new() };
+        assert_eq!(super::delete_query(&channel, 5), bytes(&[0x84c1fd4e, super::INPUT_CHANNEL, 9, 6, 0, 2, 0, super::VECTOR, 1, 5]));
+
+        let l = super::Lotus::for_test();
+        let (tx, rx) = std::sync::mpsc::channel();
+        l.subscribers.lock().unwrap().push(tx);
+        let undone = || -> Vec<serde_json::Value> {
+            rx.try_iter()
+                .filter(|f| f.starts_with("event: undo\n"))
+                .map(|f| serde_json::from_str(f.split("data: ").nth(1).unwrap().trim()).unwrap())
+                .collect()
+        };
+        // Cùng id 5 ở chat riêng và siêu nhóm: update không kèm hội thoại chỉ nói về chat riêng / nhóm thường.
+        for to in [json!({ "_": "peerUser", "user_id": 1 }), json!({ "_": "peerChannel", "channel_id": 9 })] {
+            l.message_json(&json!({ "_": "message", "id": 5, "from_id": 7, "to_id": to, "date": 90, "message": "a" }));
+        }
+        l.on_single_update(&json!({ "_": "updateDeleteMessages", "messages": [5] }));
+        assert_eq!(undone(), vec![json!({ "convId": "7", "msgId": "5", "cliMsgId": "5" })]);
+        l.on_single_update(&json!({ "_": "updateDeleteChannelMessages", "channel_id": 9, "messages": [5] }));
+        assert_eq!(undone(), vec![json!({ "convId": "-1009", "msgId": "5", "cliMsgId": "5" })]);
+    }
+
     #[test]
     fn edit_layout_and_event() {
         let q = super::edit_query(|w| { w.u32(1); }, 5, "abc");
@@ -1904,13 +1945,11 @@ impl Lotus {
                     self.broadcast("pinned_messages", &json!({ "convId": conv }));
                 }
             }
-            // Tin bị xoá → không còn là tin ghim.
+            // Tin bị thu hồi / xoá (từ người khác hoặc thiết bị khác).
             "updateDeleteMessages" | "updateDeleteChannelMessages" => {
                 let ids: Vec<i64> = u["messages"].as_array().into_iter().flatten().map(i64v).collect();
                 let conv = Some(i64v(&u["channel_id"])).filter(|id| *id > 0).map(|id| format!("-100{id}"));
-                for conv in self.drop_deleted_pins(conv.as_deref(), &ids) {
-                    self.broadcast("pinned_messages", &json!({ "convId": conv }));
-                }
+                self.messages_deleted(conv.as_deref(), &ids);
             }
             "updateSecureFolderPassword"
             | "updateChangeSecureFolderPassword"
@@ -3118,7 +3157,7 @@ impl Lotus {
         }
         w.string(text).i64(random_id);
         let res = self.call(&w.0)?;
-        Ok(self.emit_sent(conv, text, &res))
+        Ok(self.emit_sent(conv, text, &res, reply_to))
     }
 
     /// Sửa chữ của tin mình đã gửi (messages.editMessage).
@@ -3136,6 +3175,60 @@ impl Lotus {
             }
         }
         Ok(json!({ "ok": true }))
+    }
+
+    /// Thu hồi tin (xoá với mọi người): siêu nhóm dùng channels.deleteMessages, còn lại messages.deleteMessages.
+    fn delete_message(&self, conv: &str, id: i64) -> Result<Value, RpcError> {
+        if id <= 0 {
+            return Err(RpcError { code: 400, message: "tin này chưa có trên máy chủ".into() });
+        }
+        let peer = self.peer(conv).ok_or_else(|| RpcError { code: 404, message: "không rõ hội thoại".into() })?;
+        let res = self.call_retry(&delete_query(&peer, id as i32)).inspect_err(|e| eprintln!("lotus: deleteMessages lỗi: {e}"))?;
+        // Máy chủ báo không xoá tin nào → hỏi lại xem tin còn đó không, đừng báo thu hồi khi người khác vẫn thấy.
+        if i64v(&res["pts_count"]) == 0 {
+            let left = self.messages_by_id(conv, &[id])?;
+            if left.iter().any(|m| i64v(&m["id"]) == id && m["_"] != "messageEmpty") {
+                let message = "Lotus không cho thu hồi tin này (quá hạn hoặc không phải tin của bạn)".into();
+                return Err(RpcError { code: 400, message });
+            }
+        }
+        self.messages_deleted(Some(conv), &[id]);
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Tin đã bị xoá trên máy chủ → dọn bản nhớ và báo GUI. `conv` = None: update của chat riêng / nhóm thường chỉ
+    /// có id (dùng chung một dãy id) → tra hội thoại theo các tin đã thấy.
+    fn messages_deleted(&self, conv: Option<&str>, ids: &[i64]) {
+        let gone: Vec<(String, i64)> = {
+            let mut c = self.cache.lock().unwrap();
+            let gone: Vec<(String, i64)> = match conv {
+                Some(conv) => ids.iter().map(|id| (conv.to_string(), *id)).collect(),
+                None => c
+                    .msg_summary
+                    .keys()
+                    .filter_map(|k| k.rsplit_once(':'))
+                    .filter(|(conv, _)| !conv.starts_with("-100"))
+                    .filter_map(|(conv, id)| Some((conv.to_string(), id.parse().ok()?)))
+                    .filter(|(_, id)| ids.contains(id))
+                    .collect(),
+            };
+            for (conv, id) in &gone {
+                c.msg_summary.remove(&format!("{conv}:{id}"));
+                c.unread_dirty.insert(conv.clone());
+                let prefix = format!("{conv}:");
+                c.search_cache.retain(|k, _| !k.starts_with(&prefix));
+            }
+            c.conv_at = 0; // có thể là tin cuối ở danh sách hội thoại
+            gone
+        };
+        for (conv, id) in gone {
+            let id = id.to_string();
+            self.broadcast("undo", &json!({ "convId": conv, "msgId": id, "cliMsgId": id }));
+        }
+        // Id chat riêng / nhóm thường không trùng nhau, nhưng siêu nhóm phải đúng hội thoại.
+        for conv in self.drop_deleted_pins(conv.filter(|c| c.starts_with("-100")), ids) {
+            self.broadcast("pinned_messages", &json!({ "convId": conv }));
+        }
     }
 
     /// Chuyển tiếp các tin `(id, chữ)` (messages.forwardMessages): máy chủ chép nguyên tin, kể cả ảnh / tệp, và ghi
@@ -3181,7 +3274,7 @@ impl Lotus {
     }
 
     /// Kết quả gửi tin: máy chủ trả updateShortSentMessage (DM) hoặc updates (nhóm) → hiện tin của mình ngay.
-    fn emit_sent(&self, conv: &str, text: &str, res: &Value) -> Value {
+    fn emit_sent(&self, conv: &str, text: &str, res: &Value, reply_to: i64) -> Value {
         let msg_id = match res["_"].as_str().unwrap_or("") {
             "updateShortSentMessage" => {
                 let to = match self.peer(conv) {
@@ -3191,7 +3284,9 @@ impl Lotus {
                     None => Value::Null,
                 };
                 let m = json!({ "_": "message", "out": true, "id": res["id"], "date": res["date"], "message": text,
-                                "from_id": self.my_id(), "to_id": to, "media": res["media"], "entities": res["entities"] });
+                                "from_id": self.my_id(), "to_id": to, "media": res["media"], "entities": res["entities"],
+                                // Gói xác nhận rút gọn không nhắc lại tin được trả lời.
+                                "reply_to_msg_id": reply_to });
                 self.emit_message(&m);
                 res["id"].clone()
             }
@@ -3428,7 +3523,7 @@ impl Lotus {
                 None => eprintln!("lotus: tin sticker không có link: {}", redact(d)),
             }
         }
-        Ok(self.emit_sent(conv, "", &res))
+        Ok(self.emit_sent(conv, "", &res, 0))
     }
 
     /// Phiên MTProto RIÊNG cho `upload.*`, cùng auth key. Máy chủ Lotus gắn mỗi phiên với loại dịch vụ của
@@ -3481,7 +3576,7 @@ impl Lotus {
         write_media(&mut w, o, file_id, &name, &token, &etags);
         w.string(text).i64(random());
         let res = self.call_retry(&w.0).map_err(at("gửi tin kèm tệp"))?;
-        Ok(self.emit_sent(conv, text, &res))
+        Ok(self.emit_sent(conv, text, &res, 0))
     }
 
     /// Đánh dấu đã đọc trên máy chủ tới tin mới nhất đã biết (app Lotus ở máy khác cũng về 0).
@@ -3667,6 +3762,12 @@ impl Lotus {
             }
             ("POST", ["session", _, "edit-message"]) => {
                 match self.edit_message(s(&req.body, "threadId"), i64v(&req.body["msgId"]), s(&req.body, "message")) {
+                    Ok(v) => respond(&stream, "200 OK", &v),
+                    Err(e) => fail(e),
+                }
+            }
+            ("POST", ["session", _, "undo-message"]) => {
+                match self.delete_message(s(&req.body, "threadId"), i64v(&req.body["msgId"])) {
                     Ok(v) => respond(&stream, "200 OK", &v),
                     Err(e) => fail(e),
                 }
@@ -4296,6 +4397,24 @@ fn sticker_list(docs: &Value) -> Vec<Value> {
 fn unique_by_id(list: Vec<Value>, max: usize) -> Vec<Value> {
     let mut seen = HashSet::new();
     list.into_iter().filter(|v| seen.insert(v["id"].to_string())).take(max).collect()
+}
+
+/// messages.deleteMessages (revoke) hoặc channels.deleteMessages cho siêu nhóm.
+fn delete_query(peer: &Peer, id: i32) -> Vec<u8> {
+    let mut w = match peer {
+        Peer::Channel { id, hash, ty, board } => {
+            let mut w = Writer::new(0x84c1fd4e); // channels.deleteMessages
+            w.u32(INPUT_CHANNEL).i32(*id as i32).i64(*hash).i32(*ty).string(board);
+            w
+        }
+        _ => {
+            let mut w = Writer::new(0xe58e95d2); // messages.deleteMessages
+            w.i32(1); // flags.0 = revoke: xoá với mọi người
+            w
+        }
+    };
+    w.u32(VECTOR).i32(1).i32(id);
+    w.0
 }
 
 /// messages.editMessage#48f71778 flags:int peer:InputPeer id:int message:flags.11?string

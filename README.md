@@ -195,7 +195,10 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
    nhạt: Telegram). Ô tìm kiếm, `Ctrl+F`, thư mục trên cột trái và nút *Thành viên* áp vào khung này.
 4. Muốn xem **kênh thứ ba**: bấm icon của nó trên cột trái — kênh đó **thế chỗ khung đang dùng**, khung kia giữ
    nguyên. Ví dụ đang chia đôi Zalo | Lotus và khung Zalo đang dùng, bấm Telegram → Telegram | Lotus.
-5. **Kéo các vạch dọc** giữa các cột để chỉnh độ rộng. Zacord nhớ bố cục và hai kênh đang chia đôi cho lần sau.
+5. **Ghim kênh vào một bên**: kéo icon kênh trên cột trái, thả vào khung trái hoặc phải. Từ đó kênh chỉ hiện ở
+   đúng bên đã ghim (icon có dấu hai cột nhỏ, cột sáng là bên được ghim). Hai kênh ghim cùng một bên thì thay phiên
+   nhau. Bấm **chuột phải** vào icon để ghim hoặc **Bỏ ghim vị trí**.
+6. **Kéo các vạch dọc** giữa các cột để chỉnh độ rộng. Zacord nhớ bố cục và hai kênh đang chia đôi cho lần sau.
 
 ### 4. Những việc hay làm
 

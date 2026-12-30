@@ -2095,7 +2095,7 @@ impl Telegram {
     // ---- REST: gửi ----
 
     /// Kết quả gửi tin: updateShortSentMessage (chat riêng / nhóm thường) hoặc updates → hiện tin của mình ngay.
-    fn emit_sent(&self, conv: &str, text: &str, res: &Value) -> Value {
+    fn emit_sent(&self, conv: &str, text: &str, res: &Value, reply_to: i64) -> Value {
         let msg_id = match res["_"].as_str().unwrap_or("") {
             "updateShortSentMessage" => {
                 if let Pts::Gap = self.check_pts(i64v(&res["pts"]), i64v(&res["pts_count"])) {
@@ -2108,6 +2108,10 @@ impl Telegram {
                     None => Value::Null,
                 };
                 let mut m = json!({ "_": "message", "out": true, "id": res["id"], "date": res["date"], "message": text, "peer_id": peer });
+                // Gói xác nhận rút gọn không nhắc lại tin được trả lời → tự gắn, không thì mất khối trích dẫn.
+                if reply_to > 0 {
+                    m["reply_to"] = json!({ "_": "messageReplyHeader", "reply_to_msg_id": reply_to });
+                }
                 for k in ["media", "entities"] {
                     if let Some(x) = res.get(k) {
                         m[k] = x.clone();
@@ -2154,7 +2158,7 @@ impl Telegram {
             q["entities"] = json!(entities);
         }
         let res = self.call(q)?;
-        Ok(self.emit_sent(conv, text, &res))
+        Ok(self.emit_sent(conv, text, &res, reply_to))
     }
 
     /// Sửa chữ của tin mình đã gửi (messages.editMessage).
@@ -2357,7 +2361,7 @@ impl Telegram {
             let doc = json!({ "_": "inputDocument", "id": f.id.to_string(), "access_hash": f.access_hash.to_string(), "file_reference": f.file_reference });
             let q = json!({ "_": "messages.sendMedia", "peer": peer, "media": { "_": "inputMediaDocument", "id": doc }, "message": "", "random_id": random_id() });
             match self.call(q) {
-                Ok(res) => return Ok(self.emit_sent(conv, "", &res)),
+                Ok(res) => return Ok(self.emit_sent(conv, "", &res, 0)),
                 Err(e) if e.message.starts_with("FILE_REFERENCE_") => continue,
                 Err(e) if e.message.contains("SEND_STICKERS_FORBIDDEN") => return Err(err(403, "nhóm này không cho gửi sticker")),
                 Err(e) => return Err(e),
@@ -2422,7 +2426,7 @@ impl Telegram {
         let res = self
             .call(json!({ "_": "messages.sendMedia", "peer": peer, "media": { "_": "inputMediaDocument", "id": doc }, "message": "", "random_id": random_id() }))
             .map_err(|e| if e.message.starts_with("FILE_REFERENCE_") { stale() } else { e })?;
-        Ok(self.emit_sent(conv, "", &res))
+        Ok(self.emit_sent(conv, "", &res, 0))
     }
 
     /// Gửi lần lượt từng tệp (giữ đúng thứ tự); chú thích đi kèm tệp đầu tiên gửi được. Tệp lỗi không chặn tệp
@@ -2476,7 +2480,7 @@ impl Telegram {
             });
             match sent {
                 Ok(res) => {
-                    last = Some(self.emit_sent(conv, caption, &res));
+                    last = Some(self.emit_sent(conv, caption, &res, reply));
                     (caption, reply) = ("", 0);
                 }
                 Err(e) => {
@@ -3445,6 +3449,20 @@ mod tests {
             .filter(|f: &String| f.starts_with(&format!("event: {event}\n")))
             .map(|f| serde_json::from_str(f.split("data: ").nth(1).unwrap().trim()).unwrap())
             .collect()
+    }
+
+    /// Tin trả lời vừa gửi (máy chủ xác nhận bằng gói rút gọn) vẫn có khối trích dẫn.
+    #[test]
+    fn sent_reply_keeps_quote() {
+        let t = Telegram::for_test();
+        let rx = listen(&t);
+        t.emit_message(&msg(20, json!({ "_": "peerUser", "user_id": "7" }), 7, "câu hỏi"));
+        let ack = |id: i64| json!({ "_": "updateShortSentMessage", "out": true, "id": id, "pts": 0, "pts_count": 0, "date": 100 });
+        t.emit_sent("7", "trả lời", &ack(21), 20);
+        t.emit_sent("7", "tin thường", &ack(22), 0);
+        let sent = frames(&rx, "message");
+        assert_eq!((sent[1]["quote"]["globalMsgId"].as_str(), sent[1]["quote"]["msg"].as_str()), (Some("20"), Some("câu hỏi")));
+        assert!(sent[2].get("quote").is_none());
     }
 
     /// Tin vừa sửa → GUI nhận nguyên nội dung mới.
