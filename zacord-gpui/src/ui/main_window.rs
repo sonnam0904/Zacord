@@ -12,7 +12,8 @@
 //
 // Chia đôi màn hình: hai khung cạnh nhau, mỗi khung một tài khoản (`split_panes`). Bấm vào kênh thứ ba trên
 // rail → kênh đó thế chỗ kênh của khung ĐANG DÙNG; khung kia giữ nguyên. Kéo icon kênh trên rail thả vào một
-// khung → GHIM kênh vào bên đó (`split_pins`): từ đó kênh chỉ hiện ở đúng bên đã ghim.
+// khung → GHIM kênh vào bên đó (`split_pins`): từ đó kênh chỉ hiện ở đúng bên đã ghim. Nhiều kênh ghim chung một bên
+// thì thay phiên nhau ở đó; không còn kênh nào cho bên kia → bên kia để trống (`split_empty`).
 //
 // Bố cục:  [rail 72] [sidebar ↔] | [ header trải full ]
 //                                | [ chat      ↔ info ]
@@ -147,6 +148,8 @@ pub struct MainWindow {
     /// Người dùng đã tự chuyển kênh trong lần chạy này. Chưa thì hai khung luôn bám bố cục đã lưu (lúc khởi động các
     /// kênh đăng nhập xong lần lượt, khung tạm nhường chỗ rồi trở về đúng kênh).
     split_touched: bool,
+    /// Khung còn lại để trống: mọi kênh khác đã đăng nhập đều ghim vào bên của kênh đang dùng.
+    split_empty: bool,
     /// Lần vẽ gần nhất có đang chia đôi không (rail đánh dấu kênh của khung còn lại).
     split_shown: bool,
     /// Chia đôi: bề rộng danh sách hội thoại của khung [trái, phải] + tỉ lệ bề rộng khung trái (0..1).
@@ -297,6 +300,7 @@ impl MainWindow {
             split_panes: Self::load_split_panes(),
             split_pins: parse_pins(&settings::get_str("splitPins")),
             split_touched: false,
+            split_empty: false,
             split_shown: false,
             split_list_w: [
                 settings::get_f32("splitListW.zalo", 270.0).clamp(160.0, 600.0),
@@ -614,7 +618,8 @@ impl MainWindow {
     fn place_in_split(&mut self, kind: AccountKind) {
         self.split_touched = true;
         // `visible` chứ không phải `kind()`: có thể đang ở trong `with_account` của tài khoản ẩn.
-        self.set_split_panes(panes_with(self.split_panes, self.visible, kind, &self.split_pins));
+        let panes = panes_with(self.split_panes, self.visible, kind, &self.split_pins);
+        self.set_split_panes(normalized_panes(panes, kind, &self.split_pins, |_| true));
     }
 
     fn set_split_panes(&mut self, panes: [AccountKind; 2]) {
@@ -634,8 +639,10 @@ impl MainWindow {
             self.split_touched = true;
             self.set_split_panes(panes);
         }
-        // Kênh vừa ghim thế chỗ khung đang dùng → nó thành kênh đang dùng.
-        if !self.split_panes.contains(&self.visible) {
+        // Kênh vừa ghim thế chỗ khung đang dùng (kể cả khi kênh đang dùng ghim cùng bên, nay phải nhường) → nó
+        // thành kênh đang dùng.
+        let displaced = self.split_shown && self.visible != kind && pins[self.visible.index()] == Some(side);
+        if displaced || !self.split_panes.contains(&self.visible) {
             self.activate_pane(kind, cx);
         }
         self.info_overlay_open = false;
@@ -660,11 +667,12 @@ impl MainWindow {
     fn normalize_split(&mut self) {
         let base = if self.split_touched { self.split_panes } else { Self::load_split_panes() };
         self.split_panes = normalized_panes(base, self.kind(), &self.split_pins, |k| self.is_logged_in(k));
+        self.split_empty = other_is_empty(self.split_panes, self.kind(), &self.split_pins, |k| self.is_logged_in(k));
     }
 
-    /// Đang chia đôi màn hình: người dùng bật + kênh của cả hai khung đã đăng nhập + cửa sổ đủ rộng.
+    /// Đang chia đôi màn hình: người dùng bật + có ít nhất hai kênh đã đăng nhập + cửa sổ đủ rộng.
     fn split_active(&self, viewport_w: f32) -> bool {
-        self.split && self.logged_in && self.is_logged_in(self.other_pane()) && viewport_w >= SPLIT_MIN_W
+        self.split && self.logged_in && (self.split_empty || self.is_logged_in(self.other_pane())) && viewport_w >= SPLIT_MIN_W
     }
 
     /// Chia đôi: (bề rộng sau rail, bề rộng khung bên trái) theo tỉ lệ đã lưu.
@@ -696,6 +704,58 @@ impl MainWindow {
         }
     }
 
+    /// Vùng thả icon kênh phủ khung `ix`: trong suốt, chỉ hiện khi đang kéo một kênh ngang qua khung này.
+    fn split_drop_zone(ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id(("split-drop", ix))
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme::alpha(theme::BLURPLE, 0.25))
+            .border_2()
+            .border_color(rgb(theme::BLURPLE))
+            .opacity(0.)
+            .drag_over::<DragChannel>(|s, _, _, _| s.opacity(1.))
+            .on_drop(cx.listener(move |this, drag: &DragChannel, _, cx| this.pin_to_side(drag.0, ix, cx)))
+            .child(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(theme::BLURPLE))
+                    .text_color(rgb(theme::WHITE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if ix == 0 { "Ghim vào khung bên trái" } else { "Ghim vào khung bên phải" }),
+            )
+    }
+
+    /// Khung không có kênh nào để hiện (mọi kênh đều ghim bên kia): lời nhắc + vẫn thả icon kênh vào được.
+    fn split_empty_pane(ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let side = if ix == 0 { "trái" } else { "phải" };
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .px(px(24.))
+            .bg(rgb(theme::BG_CHAT))
+            .text_center()
+            .child(icons::icon("split", 36.0, theme::TEXT_MUTED))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::WHITE)).child(format!("Chưa có kênh nào cho khung bên {side}")))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("Các kênh đang ghim chung một bên. Kéo icon kênh vào đây, hoặc chuột phải vào icon để bỏ ghim."),
+            )
+            .child(Self::split_drop_zone(ix, cx))
+    }
+
     /// Hai khung cạnh nhau theo `split_panes` — mỗi khung [danh sách | header + chat] của một kênh chat.
     /// Khung đang dùng có vạch màu dịch vụ ở trên; sidebar phải (nếu bật) nổi trong khung đang dùng.
     fn render_split_panes(&mut self, viewport_w: f32, show_overlay: bool, overlay_w: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -706,6 +766,20 @@ impl MainWindow {
             let pane_w = if ix == 0 { left_w } else { avail - left_w - HANDLE_W };
             let list_w = self.split_list_w[ix].min((pane_w - HANDLE_W - 240.0).max(160.0));
             let active = kind == self.kind();
+            if ix == 1 {
+                row = row.child(Self::splitter("split-mid").on_drag(DragSplitMid, |_, _, _, cx| cx.new(|_| EmptyView)));
+            }
+            if !active && self.split_empty {
+                row = row.child(
+                    div()
+                        .when(ix == 0, |d| d.w(px(left_w)).flex_none())
+                        .when(ix > 0, |d| d.flex_1())
+                        .min_w_0()
+                        .h_full()
+                        .child(Self::split_empty_pane(ix, cx)),
+                );
+                continue;
+            }
             let (list, chat, info) = match self.slot(kind) {
                 Some(o) => (o.conv_list.clone(), o.chat.clone(), o.info_panel.clone()),
                 None => (self.conv_list.clone(), self.chat.clone(), self.info_panel.clone()),
@@ -780,35 +854,7 @@ impl MainWindow {
                                 .child(div().flex_1().min_h_0().relative().child(chat).children(overlay)),
                         ),
                 )
-                // Vùng thả icon kênh: trong suốt, chỉ hiện khi đang kéo một kênh ngang qua khung này.
-                .child(
-                    div()
-                        .id(("split-drop", ix))
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(theme::alpha(theme::BLURPLE, 0.25))
-                        .border_2()
-                        .border_color(rgb(theme::BLURPLE))
-                        .opacity(0.)
-                        .drag_over::<DragChannel>(|s, _, _, _| s.opacity(1.))
-                        .on_drop(cx.listener(move |this, drag: &DragChannel, _, cx| this.pin_to_side(drag.0, ix, cx)))
-                        .child(
-                            div()
-                                .px(px(16.))
-                                .py(px(10.))
-                                .rounded(px(8.))
-                                .bg(rgb(theme::BLURPLE))
-                                .text_color(rgb(theme::WHITE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(if ix == 0 { "Ghim vào khung bên trái" } else { "Ghim vào khung bên phải" }),
-                        ),
-                );
-            if ix == 1 {
-                row = row.child(Self::splitter("split-mid").on_drag(DragSplitMid, |_, _, _, cx| cx.new(|_| EmptyView)));
-            }
+                .child(Self::split_drop_zone(ix, cx));
             row = row.child(pane);
         }
         row.into_any_element()
@@ -1818,7 +1864,7 @@ impl MainWindow {
         // đôi: thế chỗ khung đang dùng nếu chưa nằm ở khung nào); badge = số chưa đọc của riêng tài khoản đó
         // (kể cả khi đang ẩn).
         let current = self.kind();
-        let side_pane = self.split_shown.then(|| self.other_pane());
+        let side_pane = (self.split_shown && !self.split_empty).then(|| self.other_pane());
         let accounts: Vec<AnyElement> = AccountKind::ALL
             .into_iter()
             .map(|kind| {
@@ -2005,6 +2051,10 @@ impl MainWindow {
     /// Nút chia đôi màn hình ở cuối rail (đang bật → nền màu nhấn, icon trắng).
     fn render_split_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.split;
+        let pane_name = |ix: usize| {
+            let kind = self.split_panes[ix];
+            if self.split_empty && kind != self.kind() { "(trống)" } else { kind.service_name() }
+        };
         div()
             .id("rail-split")
             .size(px(48.))
@@ -2024,8 +2074,8 @@ impl MainWindow {
             .tooltip(ui::tip(if on {
                 format!(
                     "Đang chia đôi màn hình {} | {} — bấm để tắt. Bấm kênh khác trên cột này để thay kênh của khung đang dùng.",
-                    self.split_panes[0].service_name(),
-                    self.split_panes[1].service_name()
+                    pane_name(0),
+                    pane_name(1)
                 )
             } else {
                 "Chia đôi màn hình: chat hai kênh cùng lúc (cần đăng nhập ít nhất hai kênh, cửa sổ rộng)".to_string()
@@ -2428,6 +2478,7 @@ fn panes_with(panes: [AccountKind; 2], current: AccountKind, next: AccountKind, 
 
 /// Hai khung hợp lệ cho kênh đang dùng `current`: nó luôn nằm ở một khung, đúng bên nếu có ghim; khung còn lại
 /// chưa đăng nhập (hoặc bị ghim vào bên của `current`) mà có kênh khác đã đăng nhập thì nhường chỗ cho kênh đó.
+/// Không có kênh nào nhận chỗ → xem `other_is_empty`.
 fn normalized_panes(
     panes: [AccountKind; 2],
     current: AccountKind,
@@ -2435,20 +2486,32 @@ fn normalized_panes(
     logged_in: impl Fn(AccountKind) -> bool,
 ) -> [AccountKind; 2] {
     let at = panes.iter().position(|k| *k == current);
-    let side = pins[current.index()].or(at).unwrap_or(0);
+    let mut side = pins[current.index()].or(at).unwrap_or(0);
     // `current` phải sang bên kia theo ghim → kênh đang ở bên kia đổi chỗ với nó.
     let mut other = panes[1 - at.unwrap_or(side)];
-    let fits = |k: AccountKind| pins[k.index()] != Some(side);
-    if !logged_in(other) || !fits(other) {
-        if let Some(kind) = AccountKind::ALL.into_iter().find(|k| *k != current && logged_in(*k) && fits(*k)) {
-            other = kind;
-        }
+    // Kênh hiện được ở khung còn lại khi `current` nằm ở bên `side`.
+    let fits = |k: AccountKind, side: usize| k != current && logged_in(k) && pins[k.index()] != Some(side);
+    let find = |side: usize| AccountKind::ALL.into_iter().find(|k| fits(*k, side));
+    // `current` không ghim mà các kênh kia đều ghim vào bên nó đang đứng → nó nhường bên đó.
+    if pins[current.index()].is_none() && find(side).is_none() && find(1 - side).is_some() {
+        side = 1 - side;
+    }
+    if !fits(other, side) {
+        other = find(side).unwrap_or(other);
     }
     if side == 0 { [current, other] } else { [other, current] }
 }
 
-/// Hai khung + các ghim sau khi ghim `kind` vào `side`. Kênh đang ở khung bên kia → hai khung đổi chỗ (kênh bị đẩy
-/// sang mà đang ghim ở `side` thì mất ghim). Chưa nằm ở khung nào → thế chỗ khung `side` khi `show`.
+/// Khung còn lại phải để trống: có kênh khác đã đăng nhập, nhưng đều ghim vào bên của `current`.
+fn other_is_empty(panes: [AccountKind; 2], current: AccountKind, pins: &SplitPins, logged_in: impl Fn(AccountKind) -> bool) -> bool {
+    let side = usize::from(panes[0] != current);
+    let mut others = AccountKind::ALL.into_iter().filter(|k| *k != current && logged_in(*k)).peekable();
+    others.peek().is_some() && others.all(|k| pins[k.index()] == Some(side))
+}
+
+/// Hai khung + các ghim sau khi ghim `kind` vào `side`; ghim của các kênh khác giữ nguyên (nhiều kênh chung một bên
+/// được). Kênh đang ở khung bên kia → hai khung đổi chỗ (kênh bị đẩy sang mà cũng ghim ở `side` thì
+/// `normalized_panes` thay nó bằng kênh khác). Chưa nằm ở khung nào → thế chỗ khung `side` khi `show`.
 fn pinned_panes(
     mut panes: [AccountKind; 2],
     mut pins: SplitPins,
@@ -2459,10 +2522,6 @@ fn pinned_panes(
     pins[kind.index()] = Some(side);
     if panes[1 - side] == kind {
         panes.swap(0, 1);
-        let moved = &mut pins[panes[1 - side].index()];
-        if *moved == Some(side) {
-            *moved = None;
-        }
     } else if show {
         panes[side] = kind;
     }
@@ -2538,10 +2597,39 @@ mod tests {
         assert_eq!(panes_with(panes, Lotus, Zalo, &pins), [Lotus, Zalo]);
         // Lotus đăng xuất: Zalo và Telegram cùng ghim phải → không ép kênh nào sang trái.
         assert_eq!(normalized_panes(panes, Telegram, &pins, |k| k != Lotus), [Lotus, Telegram]);
-        // Hai kênh cùng ghim một bên mà kéo đổi chỗ nhau → kênh bị đẩy đi mất ghim.
-        assert_eq!(pinned_panes([Zalo, Lotus], [None, Some(1), None], Zalo, 1, true), ([Lotus, Zalo], [Some(1), None, None]));
         // Chưa chia đôi: ghim kênh ngoài khung chỉ nhớ, không đổi kênh đang xem.
         assert_eq!(pinned_panes([Zalo, Lotus], NONE, Telegram, 0, false), ([Zalo, Lotus], [None, None, Some(0)]));
+    }
+
+    #[test]
+    fn many_channels_share_a_side() {
+        let all = |_| true;
+        // Lotus đã ghim phải, kéo thêm Zalo sang phải → Lotus vẫn giữ ghim, Telegram lấp khung trái.
+        let (panes, pins) = pinned_panes([Zalo, Lotus], [None, Some(1), None], Zalo, 1, true);
+        assert_eq!(pins, [Some(1), Some(1), None]);
+        let panes = normalized_panes(panes, Zalo, &pins, all);
+        assert_eq!(panes, [Telegram, Zalo]);
+        assert!(!other_is_empty(panes, Zalo, &pins, all));
+        // Bấm Lotus dù đang dùng khung nào → vào khung phải, Telegram ở yên bên trái.
+        for current in [Telegram, Zalo] {
+            assert_eq!(normalized_panes(panes_with(panes, current, Lotus, &pins), Lotus, &pins, all), [Telegram, Lotus]);
+        }
+        // Chỉ Zalo và Lotus đăng nhập, cùng ghim phải → khung trái trống; bấm qua lại vẫn ở bên phải.
+        let two = |k| k != Telegram;
+        for current in [Zalo, Lotus] {
+            let panes = normalized_panes([Zalo, Lotus], current, &pins, two);
+            assert_eq!(panes[1], current);
+            assert!(other_is_empty(panes, current, &pins, two));
+        }
+        // Cả ba cùng ghim phải → cũng vậy.
+        let pins = [Some(1); 3];
+        let panes = normalized_panes([Telegram, Zalo], Telegram, &pins, all);
+        assert_eq!(panes[1], Telegram);
+        assert!(other_is_empty(panes, Telegram, &pins, all));
+        // Kênh đang dùng không ghim, các kênh kia đều ghim đúng bên nó đứng → nó nhường bên đó.
+        assert_eq!(normalized_panes([Zalo, Lotus], Zalo, &[None, Some(0), Some(0)], all), [Lotus, Zalo]);
+        // Chỉ một kênh đăng nhập → không phải khung trống (không chia đôi).
+        assert!(!other_is_empty([Zalo, Lotus], Zalo, &pins, |k| k == Zalo));
     }
 
     #[test]

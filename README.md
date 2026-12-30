@@ -196,8 +196,9 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
 4. Muốn xem **kênh thứ ba**: bấm icon của nó trên cột trái — kênh đó **thế chỗ khung đang dùng**, khung kia giữ
    nguyên. Ví dụ đang chia đôi Zalo | Lotus và khung Zalo đang dùng, bấm Telegram → Telegram | Lotus.
 5. **Ghim kênh vào một bên**: kéo icon kênh trên cột trái, thả vào khung trái hoặc phải. Từ đó kênh chỉ hiện ở
-   đúng bên đã ghim (icon có dấu hai cột nhỏ, cột sáng là bên được ghim). Hai kênh ghim cùng một bên thì thay phiên
-   nhau. Bấm **chuột phải** vào icon để ghim hoặc **Bỏ ghim vị trí**.
+   đúng bên đã ghim (icon có dấu hai cột nhỏ, cột sáng là bên được ghim). **Ghim được nhiều kênh
+   chung một bên**: chúng thay phiên nhau ở bên đó, bấm icon kênh nào thì kênh đó hiện ra. Nếu mọi kênh đều ghim một
+   bên thì bên kia để trống. Bấm **chuột phải** vào icon để ghim hoặc **Bỏ ghim vị trí**.
 6. **Kéo các vạch dọc** giữa các cột để chỉnh độ rộng. Zacord nhớ bố cục và hai kênh đang chia đôi cho lần sau.
 
 ### 4. Những việc hay làm
@@ -298,7 +299,7 @@ vẫn nhắc bình thường, chỉ là không hiện trong Lịch của Zacord.
 <details>
 <summary><b>Không thấy nút chia đôi màn hình hoạt động?</b></summary>
 
-Chia đôi chỉ bật khi **ít nhất hai kênh đã đăng nhập** (kênh của cả hai khung) và cửa sổ rộng từ khoảng 1100 px
+Chia đôi chỉ bật khi **ít nhất hai kênh đã đăng nhập** và cửa sổ rộng từ khoảng 1100 px
 trở lên.
 Thu nhỏ cửa sổ thì Zacord tự quay về bố cục một tài khoản, mở rộng lại thì chia đôi tiếp.
 </details>
