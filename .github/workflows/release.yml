@@ -49,7 +49,7 @@ jobs:
       build: ${{ steps.calc.outputs.build }}
       ref: ${{ steps.commit.outputs.ref || github.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -141,7 +141,7 @@ jobs:
     # Ubuntu 22.04: glibc cũ hơn → .deb chạy được trên nhiều bản phân phối hơn.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -160,7 +160,7 @@ jobs:
             libfontconfig1-dev libfreetype-dev liblzma-dev
       - name: Build .deb
         run: ./zacord-gpui/packaging/build-deb.sh none
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: zacord-linux
           path: dist/*.deb
@@ -176,7 +176,7 @@ jobs:
   #   runs-on: macos-15-intel
   #   timeout-minutes: 90
   #   steps:
-  #     - uses: actions/checkout@v4
+  #     - uses: actions/checkout@v7
   #       with:
   #         ref: ${{ needs.version.outputs.ref }}
   #     - uses: dtolnay/rust-toolchain@stable
@@ -191,7 +191,7 @@ jobs:
   #           crates/telecord-server -> target
   #     - name: Build .dmg (universal)
   #       run: ./zacord-gpui/packaging/build-dmg.sh
-  #     - uses: actions/upload-artifact@v4
+  #     - uses: actions/upload-artifact@v7
   #       with:
   #         name: zacord-macos
   #         path: dist/*.dmg
@@ -206,7 +206,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -224,7 +224,7 @@ jobs:
           if [ ! -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then choco install innosetup -y --no-progress; fi
       - name: Build bộ cài
         run: ./zacord-gpui/packaging/build-windows.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: zacord-windows
           path: |
@@ -238,7 +238,7 @@ jobs:
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
