@@ -2402,9 +2402,10 @@ impl MessageView {
                 natural
             };
             let (w, h) = images::fit_size(size, 400.0, 380.0);
+            let id = images::frame_id(("gif-anim", key), gif.id());
             gpui::img(gif)
                 // GPUI chỉ chạy khung hình cho img CÓ id (trạng thái frame gắn theo id).
-                .id(("gif-anim", key))
+                .id(id)
                 .w(px(w))
                 .h(px(h))
                 .flex_none()

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Global, Image, ImageFormat, RenderImage, ObjectFit, SharedString, Size, div, img, prelude::*, px, rgb,
+    AnyElement, App, ElementId, Global, Image, ImageFormat, RenderImage, ObjectFit, SharedString, Size, div, img, prelude::*, px, rgb,
 };
 
 use crate::bridge::fetch_bytes;
@@ -350,6 +350,13 @@ pub fn cover_top(url: &str, w: f32, h: f32, radius: f32, cx: &mut App) -> AnyEle
             .into_any_element(),
         _ => div().w(px(w)).h(px(h)).flex_none().into_any_element(),
     }
+}
+
+/// Id cho `img` của ảnh có thể ĐỘNG: gắn id của phần tử với id của chính ảnh đang vẽ. GPUI giữ số thứ tự khung hình
+/// theo id phần tử và không kiểm lại khi ảnh đổi — ảnh động nhường chỗ cho ảnh ít khung hơn dưới cùng một id (vd rời
+/// chuột khỏi sticker trong bảng chọn) thì nó đọc quá số khung và cả app sập.
+pub fn frame_id(id: impl Into<ElementId>, image_id: u64) -> ElementId {
+    (id.into(), image_id.to_string()).into()
 }
 
 /// Ảnh GIỮ TỈ LỆ vừa trong ô w×h (sticker, QR…), không nền. Chưa tải xong → ô trống cùng cỡ.

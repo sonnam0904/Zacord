@@ -255,15 +255,19 @@ fn evict(store: &mut HashMap<String, Motion>, now: Instant) -> Vec<Arc<RenderIma
 }
 
 /// Sticker cỡ `size` px: chạy hoạt ảnh nếu là sticker động (sprite đã tải), không thì ảnh tĩnh.
-/// `id` phải duy nhất trong view — GPUI giữ trạng thái khung hình theo id.
+/// `id` phải duy nhất trong view — GPUI giữ trạng thái khung hình theo id (xem `images::frame_id`).
 pub fn sticker(id: impl Into<ElementId>, info: &StickerInfo, size: f32, cx: &mut App) -> AnyElement {
     let moving = if info.anim_url.is_empty() { animated(info, cx) } else { motion(&info.anim_url, cx) };
     if let Some(image) = moving {
+        let id = images::frame_id(id, image.id.0 as u64);
         return img(image).id(id).size(px(size)).flex_none().object_fit(ObjectFit::Contain).into_any_element();
     }
     // Ảnh WebP / GIF có thể tự động (Lotus) → cần id để GPUI chạy khung hình.
     match images::remote_image(&info.url, cx) {
-        Some(image) => img(image).id(id).size(px(size)).flex_none().object_fit(ObjectFit::Contain).into_any_element(),
+        Some(image) => {
+            let id = images::frame_id(id, image.id());
+            img(image).id(id).size(px(size)).flex_none().object_fit(ObjectFit::Contain).into_any_element()
+        }
         None => images::contain(&info.url, size, size, cx),
     }
 }
