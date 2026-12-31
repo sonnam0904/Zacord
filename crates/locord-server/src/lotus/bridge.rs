@@ -56,6 +56,8 @@ enum Peer {
 #[derive(Default)]
 struct Cache {
     users: HashMap<i64, Value>,
+    /// Id những người trong danh bạ (contacts.getContacts) — cùng cờ `contact` của user cho biết ai là người lạ.
+    contacts: HashSet<i64>,
     chats: HashMap<i64, Value>, // chat + channel, theo id
     pinned: Vec<String>,
     /// Kết quả getPinnedDialogs / GET conversations gần nhất — dùng lại khi máy chủ báo FLOOD_WAIT.
@@ -171,6 +173,10 @@ pub struct Lotus {
     login_signal: Arc<(Mutex<u64>, Condvar)>,
     /// Đang trong luồng đăng nhập QR → ghi log tên các update máy chủ đẩy về (chẩn đoán).
     login_diag: AtomicBool,
+    /// Đang khôi phục phiên đã lưu lúc khởi động (chưa biết còn đăng nhập hay không).
+    restoring: AtomicBool,
+    /// Chỉ một luồng nối lại mỗi lúc: hai luồng cùng nối thì ngắt mất kết nối của nhau.
+    connect_flight: Mutex<()>,
     /// Mốc (ms) lượt messages.search gần nhất — giãn các lượt cho khỏi bị FLOOD_WAIT.
     search_gate: Mutex<i64>,
     /// Mỗi lúc chỉ một lượt hỏi máy chủ danh sách tin ghim — các yêu cầu dồn tới cùng lúc dùng chung kết quả.
@@ -243,6 +249,35 @@ mod tests {
         let ok = "Đã lưu lịch hẹn “họp nhóm” vào lúc 12:00 ngày 17/12/2026 (Dương lịch), không lặp lại.";
         assert!(super::lota_confirmed(ok, &["đã lưu"]));
         assert!(!super::lota_confirmed("Bạn muốn nhắc việc gì vào ngày mai?", &["đã lưu", "đã tạo"]));
+    }
+
+    #[test]
+    fn known_avatar_survives_records_without_photo() {
+        use serde_json::json;
+        let l = super::Lotus::for_test();
+        let user = |photo: serde_json::Value| json!({ "_": "user", "id": 5, "access_hash": 1, "photo": photo });
+        let cdn = |link: &str| user(json!({ "_": "userProfilePhotoCDN", "link_cdn": link }));
+        l.ingest_users(&[cdn("https://a/1.jpg")]);
+        l.ingest_users(&[json!({ "_": "user", "id": 5, "access_hash": 1 })]);
+        l.ingest_users(&[user(json!({ "_": "userProfilePhoto", "photo_id": 9 }))]);
+        assert_eq!(l.user_avatar(5), "https://a/1.jpg");
+        l.ingest_users(&[cdn("https://a/2.jpg")]);
+        assert_eq!(l.user_avatar(5), "https://a/2.jpg");
+    }
+
+    #[test]
+    fn strangers_are_people_outside_contacts() {
+        use super::is_stranger;
+        use serde_json::json;
+        let user = json!({ "_": "user", "id": 5 });
+        assert!(is_stranger(&user, false));
+        assert!(!is_stranger(&user, true), "có trong danh bạ");
+        for flag in ["contact", "mutual_contact", "self", "bot", "deleted"] {
+            let mut u = user.clone();
+            u[flag] = json!(true);
+            assert!(!is_stranger(&u, false), "{flag}");
+        }
+        assert!(!is_stranger(&json!({ "_": "user", "id": 777000 }), false));
     }
 
     #[test]
@@ -738,6 +773,8 @@ impl Lotus {
             subscribers: Mutex::new(Vec::new()),
             login_signal: Arc::new((Mutex::new(0), Condvar::new())),
             login_diag: AtomicBool::new(false),
+            restoring: AtomicBool::new(false),
+            connect_flight: Mutex::new(()),
             search_gate: Mutex::new(0),
             pin_fetch_gate: Mutex::new(()),
             conv_flight: Mutex::new(()),
@@ -752,40 +789,53 @@ impl Lotus {
         lotus.spawn_unread_loop();
         // Có phiên cũ → kiểm tra còn hiệu lực (ở nền, không chặn việc mở cổng HTTP).
         let l = lotus.clone();
+        lotus.restoring.store(true, Ordering::SeqCst);
         std::thread::spawn(move || {
-            if l.load_session().is_some() {
-                // Máy chủ bận (FLOOD_WAIT) / rớt mạng → thử lại; chỉ 401 mới là phiên hỏng thật.
-                let mut me = l.fetch_me();
-                for _ in 0..10 {
-                    if !matches!(&me, Err(e) if e.code != 401) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_secs(6));
-                    me = l.fetch_me();
-                }
-                match me {
-                    Ok(_) => {
-                        eprintln!("lotus: đã đăng nhập (phiên đã lưu)");
-                        l.start_updates();
-                    }
-                    Err(e) if e.code != 401 => eprintln!("lotus: chưa đăng nhập lại được ({e}) — giữ nguyên phiên đã lưu"),
-                    Err(e) => {
-                        // Khoá vĩnh viễn hỏng (vd đăng nhập dở) → bỏ, lần quét QR tới tạo khoá mới.
-                        eprintln!("lotus: phiên đã lưu không dùng được ({e}) — cần quét QR lại");
-                        if let Some(c) = l.client.lock().unwrap().take() {
-                            c.close();
-                        }
-                        let _ = std::fs::remove_file(session_path());
-                    }
-                }
-            }
+            l.restore();
+            l.restoring.store(false, Ordering::SeqCst);
         });
         lotus
     }
 
     // ---- phiên ----
 
-    fn load_session(&self) -> Option<()> {
+    /// Đăng nhập lại bằng phiên đã lưu. Mạng / máy chủ chập chờn → thử tới khi được; chỉ 401 mới là phiên hỏng thật.
+    fn restore(&self) {
+        let Some((dc, key)) = self.load_session() else { return };
+        *self.dc.lock().unwrap() = dc;
+        let mut wait = 2;
+        loop {
+            // Đã có kết nối (kể cả rớt) → `client()` tự nối lại bằng đúng khoá đó.
+            let ready = {
+                let _one = self.connect_flight.lock().unwrap();
+                let connected = self.client.lock().unwrap().is_some();
+                if connected { Ok(()) } else { self.connect(dc, Some(key)).map(|_| ()) }
+            };
+            match ready.and_then(|()| self.fetch_me()) {
+                Ok(_) => {
+                    eprintln!("lotus: đã đăng nhập (phiên đã lưu)");
+                    return self.start_updates();
+                }
+                Err(e) if e.code == 401 => {
+                    // Khoá vĩnh viễn hỏng (vd đăng nhập dở) → bỏ, lần quét QR tới tạo khoá mới.
+                    eprintln!("lotus: phiên đã lưu không dùng được ({e}) — cần quét QR lại");
+                    if let Some(c) = self.client.lock().unwrap().take() {
+                        c.close();
+                    }
+                    let _ = std::fs::remove_file(session_path());
+                    return;
+                }
+                Err(e) => eprintln!("lotus: chưa đăng nhập lại được ({e}) → thử lại sau {wait}s"),
+            }
+            std::thread::sleep(Duration::from_secs(wait));
+            wait = (wait * 2).min(30);
+            if self.logged_in() {
+                return; // người dùng vừa quét QR
+            }
+        }
+    }
+
+    fn load_session(&self) -> Option<(i32, [u8; 256])> {
         // Tệp phiên được mã hoá bằng khoá trong kho khoá của hệ điều hành; tệp chưa mã hoá của bản cũ → mã hoá lại ngay.
         let (txt, plain) = match zacord_keystore::read_sealed_file(&session_path(), SESSION_PURPOSE) {
             Ok(found) => found?,
@@ -803,10 +853,7 @@ impl Lotus {
         }
         let key = unhex(v["authKey"].as_str()?)?;
         let dc = v["dc"].as_i64().unwrap_or(MAIN_DC as i64) as i32;
-        *self.dc.lock().unwrap() = dc;
-        let mut k = [0u8; 256];
-        k.copy_from_slice(key.get(..256)?);
-        self.connect(dc, Some(k)).ok().map(|_| ())
+        Some((dc, key.get(..256)?.try_into().ok()?))
     }
 
     fn save_session(&self, client: &Client) {
@@ -857,16 +904,22 @@ impl Lotus {
 
     /// Client đang dùng; rớt kết nối thì nối lại bằng auth key cũ; chưa có thì tạo mới.
     fn client(&self) -> Result<Arc<Client>, RpcError> {
+        let one = self.connect_flight.lock().unwrap();
         let current = self.client.lock().unwrap().clone();
         match current {
             Some(c) if c.is_alive() => Ok(c),
             Some(c) => {
                 let dc = c.dc;
                 let c = self.connect(dc, Some(c.perm_key))?;
+                drop(one); // `call` bên dưới lại vào hàm này
                 if self.me.lock().unwrap().is_some() {
                     let _ = self.call(&Writer::new(0xedd4882a).finish()); // updates.getState → máy chủ đẩy update lại
                 }
                 Ok(c)
+            }
+            // Phiên đã lưu còn đang được nối lại: tạo khoá mới lúc này sẽ ghi đè mất phiên đó.
+            None if self.restoring.load(Ordering::SeqCst) => {
+                Err(RpcError { code: -1, message: "đang kết nối tới Lotus Chat, thử lại sau ít giây".into() })
             }
             None => {
                 let dc = *self.dc.lock().unwrap(); // nhả khoá trước khi connect() khoá lại
@@ -930,9 +983,24 @@ impl Lotus {
             let id = i64v(&u["id"]);
             // bản "min" thiếu access_hash → giữ access_hash cũ
             let mut u = u.clone();
+            // Bản rút gọn không mang cờ danh bạ → giữ cờ đã biết, không thì bạn bè thành "Người lạ".
+            if u["min"] == true {
+                for k in ["contact", "mutual_contact"] {
+                    if let Some(v) = c.users.get(&id).and_then(|o| o.get(k)).cloned() {
+                        u[k] = v;
+                    }
+                }
+            }
             if u.get("access_hash").is_none() {
                 if let Some(old) = c.users.get(&id).and_then(|o| o.get("access_hash")).cloned() {
                     u["access_hash"] = old;
+                }
+            }
+            // Không phải lệnh nào cũng trả kèm ảnh (vd danh bạ) → đã biết ảnh thì giữ, chỉ thay khi có ảnh mới. Đổi lại,
+            // ai gỡ hẳn ảnh đại diện thì ảnh cũ còn hiện tới lần chạy sau.
+            if photo_url(&u["photo"]).is_empty() {
+                if let Some(old) = c.users.get(&id).map(|o| &o["photo"]).filter(|p| !photo_url(p).is_empty()).cloned() {
+                    u["photo"] = old;
                 }
             }
             c.users.insert(id, u);
@@ -1161,18 +1229,21 @@ impl Lotus {
     }
 
     /// Danh bạ (contacts.getContacts) → [{userId, displayName, avatar, phone}].
-    fn contacts(&self) -> Result<Value, RpcError> {
+    /// `wait`: máy chủ báo FLOOD_WAIT thì chờ rồi thử lại; không thì trả lỗi ngay.
+    fn contacts(&self, wait: bool) -> Result<Value, RpcError> {
         // Danh bạ dài: máy chủ trả từng trang (contacts.contactsSlice) → lấy tiếp tới khi hết người mới.
         let (mut ids, mut seen) = (Vec::new(), HashSet::new());
         let mut offset = 0;
+        let mut complete = true;
         for _ in 0..20 {
             let mut w = Writer::new(0xa630f6fb);
             w.i32(0).i32(0).i32(offset).i32(1000);
-            let res = match self.call_retry(&w.0) {
+            let res = match if wait { self.call_retry(&w.0) } else { self.call(&w.0) } {
                 Ok(v) => v,
                 Err(e) if ids.is_empty() => return Err(e),
                 Err(e) => {
                     eprintln!("lotus: danh bạ trang sau lỗi: {e}");
+                    complete = false;
                     break;
                 }
             };
@@ -1184,6 +1255,14 @@ impl Lotus {
             if res["_"] != "contacts.contactsSlice" || ids.len() == before {
                 break;
             }
+        }
+        {
+            let mut c = self.cache.lock().unwrap();
+            // Lấy thiếu trang → chỉ thêm, không coi người vắng mặt là đã rời danh bạ.
+            if complete {
+                c.contacts.clear();
+            }
+            c.contacts.extend(&ids);
         }
         let list: Vec<Value> = ids
             .into_iter()
@@ -2429,6 +2508,10 @@ impl Lotus {
             w.i32(1 << 1).i32(0).i32(100).u32(super::tl::BOOL_TRUE);
             let convo_res = side("getConvoDialogsWithOffset", w);
             self.ingest(&convo_res);
+            // Danh bạ mới nhất để biết ai là người lạ; lỗi thì dùng bản đã có + cờ `contact` của user.
+            if let Err(e) = self.contacts(false) {
+                eprintln!("lotus: lấy danh bạ lỗi: {e}");
+            }
             let mut c = self.cache.lock().unwrap();
             note_unread(&mut c.unread, &ignored_res["dialogs"]);
             note_unread(&mut c.unread, &convo_res["dialogs"]);
@@ -2616,7 +2699,13 @@ impl Lotus {
         o["unread"] = json!(d["unread_count"].as_i64().unwrap_or(0));
         o["lastReadTs"] = json!(0);
         o["isOa"] = json!(false);
-        o["isStranger"] = json!(false);
+        o["isStranger"] = json!(match parse_conv(conv) {
+            Some(ConvRef::User(id)) => {
+                let c = self.cache.lock().unwrap();
+                c.users.get(&id).is_some_and(|u| is_stranger(u, c.contacts.contains(&id)))
+            }
+            _ => false,
+        });
         o["messageCount"] = json!(1);
         o
     }
@@ -3663,6 +3752,20 @@ impl Lotus {
                 }
             }
             ("GET", ["session", _]) => respond(&stream, "200 OK", &json!({ "isLoggedIn": self.logged_in() })),
+            // GUI hỏi lúc mở app: đang khôi phục phiên thì chờ, chưa xong thì trả 503 để GUI hỏi lại (401 = phải quét QR).
+            ("POST", ["session", _, "reconnect"]) => {
+                let started = now_ms();
+                while self.restoring.load(Ordering::SeqCst) && now_ms() - started < 40_000 {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                if self.logged_in() {
+                    respond(&stream, "200 OK", &json!({ "ok": true }))
+                } else if self.restoring.load(Ordering::SeqCst) {
+                    respond(&stream, "503 Service Unavailable", &json!({ "error": "Đang kết nối tới Lotus Chat…" }))
+                } else {
+                    respond(&stream, "401 Unauthorized", &json!({ "error": "Chưa đăng nhập Lotus Chat." }))
+                }
+            }
             ("DELETE", ["session", _]) => {
                 self.logout();
                 respond(&stream, "200 OK", &json!({ "message": "Đã đăng xuất" }))
@@ -3843,7 +3946,7 @@ impl Lotus {
                     Err(e) => fail(e),
                 }
             }
-            ("GET", ["session", _, "contacts"]) => match self.contacts() {
+            ("GET", ["session", _, "contacts"]) => match self.contacts(true) {
                 Ok(v) => respond(&stream, "200 OK", &v),
                 Err(e) => fail(e),
             },
@@ -3921,7 +4024,10 @@ impl Lotus {
             // Trạng thái kết bạn: Lotus đánh dấu người trong danh bạ bằng cờ `contact` của user.
             ("GET", ["session", _, "friend-request", uid]) => {
                 let id: i64 = uid.parse().unwrap_or(0);
-                let contact = self.cache.lock().unwrap().users.get(&id).is_some_and(|u| u["contact"] == true || u["mutual_contact"] == true);
+                let contact = {
+                    let c = self.cache.lock().unwrap();
+                    c.contacts.contains(&id) || c.users.get(&id).is_some_and(in_contacts)
+                };
                 respond(&stream, "200 OK", &json!({ "data": { "is_friend": i32::from(contact), "is_requesting": 0, "is_requested": 0 } }))
             }
             ("GET", ["session", _, "mutual-groups", uid]) => match self.common_chats(uid.parse().unwrap_or(0)) {
@@ -3952,6 +4058,20 @@ impl Lotus {
         }
     }
 }
+
+/// Lotus đánh dấu người trong danh bạ bằng cờ `contact` / `mutual_contact` của user.
+fn in_contacts(u: &Value) -> bool {
+    u["contact"] == true || u["mutual_contact"] == true
+}
+
+/// Người chưa kết bạn. Bot, chính mình, tài khoản đã xoá và tài khoản thông báo của hệ thống thì không tính.
+fn is_stranger(u: &Value, listed: bool) -> bool {
+    let special = u["self"] == true || u["bot"] == true || u["deleted"] == true || u["_"] != "user" || i64v(&u["id"]) == SERVICE_USER;
+    !special && !listed && !in_contacts(u)
+}
+
+/// Tài khoản gửi thông báo của hệ thống (mã đăng nhập…), giống Telegram.
+const SERVICE_USER: i64 = 777000;
 
 enum ConvRef {
     User(i64),

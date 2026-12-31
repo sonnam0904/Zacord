@@ -1,6 +1,6 @@
 [package]
 name = "zacord-gpui"
-version = "0.9.21"
+version = "0.9.26"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Zacord — Zalo client with a Discord-style UI (GPUI port of the Qt6 frontend)"

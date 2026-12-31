@@ -114,7 +114,8 @@ Dùng Telegram ngay trong Zacord, cạnh Zalo và Lotus Chat, không cần cài 
   Lotus hoặc Telegram trong một chạm. Ví dùng được cả khi chưa đăng nhập kênh nào.
 - **Clipboard**: lịch sử copy, ghim mục hay dùng. Bấm `Ctrl+Shift+V` (Linux, phím tắt toàn hệ thống) để mở
   popup gọn ngay chỗ đang gõ, kể cả trong Zacord. Chọn một mục là dán luôn.
-- **Sao lưu / khôi phục** toàn bộ dữ liệu ra một file `.7z` có mật khẩu.
+- **Sao lưu / khôi phục** toàn bộ dữ liệu ra một file `.7z` có mật khẩu (mật khẩu bảo vệ clipboard và Ví QR), hoặc
+  **sao lưu lên Telegram**: file nằm trong *Tin nhắn đã lưu* của bạn (tối đa 2 GB), máy khác bấm một nút là khôi phục.
 
 ---
 
@@ -221,7 +222,7 @@ Lần sau mở app không cần quét lại. Muốn đăng xuất: bấm nút **
 | Tìm lại một tin | Gõ vào ô tìm kiếm trên cùng (không cần dấu); đang trong hội thoại thì `Ctrl+F` |
 | Lưu tin quan trọng | Chuột phải → **Đánh dấu tin nhắn**, xem lại ở **Hộp thư đến → Đánh dấu** |
 | Gửi số tài khoản ngân hàng | **Ví QR** → chọn tài khoản → **Gửi cho…** |
-| Sao lưu dữ liệu | **Cài đặt → Dữ liệu → Sao lưu (.7z)** |
+| Sao lưu dữ liệu | **Cài đặt → Dữ liệu → Sao lưu (.7z)** hoặc **Sao lưu lên Telegram** |
 | Xem phiên bản đang dùng | **Cài đặt**: dòng phiên bản ở chân menu bên trái |
 
 ### Phím tắt

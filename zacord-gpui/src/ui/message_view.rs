@@ -268,6 +268,7 @@ pub struct MessageView {
 
     pub(super) items: Vec<Item>,
     pub(super) list_state: ListState,
+    pub(super) scrollbar: super::chat_scrollbar::ChatScrollbar,
     next_uid: u64,
     last_day: String,     // ngày của row cuối đã thêm (append/đáy)
     top_day: String,      // ngày của row ở ĐỈNH (để prepend gỡ divider khi liền ngày)
@@ -466,6 +467,7 @@ impl MessageView {
             load_gen: 0,
             items: Vec::new(),
             list_state,
+            scrollbar: Default::default(),
             next_uid: 1,
             last_day: String::new(),
             top_day: String::new(),
@@ -996,6 +998,16 @@ impl MessageView {
     }
 
     /// Cuộn lên gần đỉnh → kéo 50 tin cũ hơn `oldest_ts` rồi prepend.
+    /// Đang xem các tin `first..last` → nạp trước trang tin kề nếu sắp chạm đầu / cuối đoạn đã có.
+    pub(super) fn preload_near(&mut self, first: usize, last: usize, cx: &mut Context<Self>) {
+        if first <= 12 {
+            self.load_older(cx);
+        }
+        if last + 12 >= self.items.len() {
+            self.load_newer(cx);
+        }
+    }
+
     fn load_older(&mut self, cx: &mut Context<Self>) {
         if self.loading_older || self.no_more_older || self.thread_id.is_empty() || self.oldest_ts <= 0 {
             return;

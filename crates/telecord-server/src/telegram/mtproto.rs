@@ -18,7 +18,7 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use num_bigint::BigUint;
 use serde_json::Value;
@@ -75,7 +75,7 @@ fn send_frame(s: &mut TcpStream, payload: &[u8]) -> std::io::Result<()> {
     s.write_all(&buf)
 }
 
-fn recv_frame(s: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+fn recv_frame(s: &mut impl Read) -> std::io::Result<Vec<u8>> {
     let mut h = [0u8; 1];
     s.read_exact(&mut h)?;
     let n = if h[0] == 0x7f {
@@ -111,6 +111,55 @@ fn dial(addr: &str) -> Result<TcpStream, RpcError> {
     stream.set_nodelay(true).ok();
     stream.write_all(&[0xef]).map_err(|e| local_err(e.to_string()))?;
     Ok(stream)
+}
+
+// ---- phát hiện kết nối chết -------------------------------------------------------------------
+
+/// Kết nối có thể chết mà hệ điều hành chưa biết (gói bị chặn / rơi giữa đường: TCP gửi lại âm thầm tới 15 phút).
+/// Im lặng một lúc → ping; ping xong vẫn không nhận được byte nào → coi như chết để nối lại.
+struct Watch(Mutex<(Instant, Option<Instant>)>); // (lần nhận gần nhất, lần ping dò gần nhất)
+
+#[derive(Debug, PartialEq)]
+enum Pulse {
+    Fine,
+    Ping,
+    Dead,
+}
+
+impl Watch {
+    fn new() -> Self {
+        Watch(Mutex::new((Instant::now(), None)))
+    }
+
+    fn heard(&self) {
+        *self.0.lock().unwrap() = (Instant::now(), None);
+    }
+
+    /// `waiting` = cỡ (byte) của yêu cầu lớn nhất đang chờ trả lời; None = không có yêu cầu nào.
+    fn pulse(&self, now: Instant, waiting: Option<usize>) -> Pulse {
+        let mut w = self.0.lock().unwrap();
+        match w.1 {
+            // Đang đẩy một phần tệp lớn: ping phải xếp hàng sau nó → chờ lâu hơn.
+            Some(ping) if now.duration_since(ping) >= Duration::from_secs(if waiting.unwrap_or(0) > 64 << 10 { 30 } else { 10 }) => Pulse::Dead,
+            Some(_) => Pulse::Fine,
+            None if now.duration_since(w.0) >= Duration::from_secs(if waiting.is_some() { 6 } else { 30 }) => {
+                w.1 = Some(now);
+                Pulse::Ping
+            }
+            None => Pulse::Fine,
+        }
+    }
+}
+
+/// Luồng đọc báo cho `Watch` mỗi khi có byte về (không đợi trọn gói: gói lớn trên mạng chậm vẫn là còn sống).
+struct Heard<'a>(&'a mut TcpStream, &'a Watch);
+
+impl Read for Heard<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.heard();
+        Ok(n)
+    }
 }
 
 // ---- tạo auth key ---------------------------------------------------------------------------
@@ -306,6 +355,7 @@ pub struct Client {
     writer: Mutex<TcpStream>,
     st: Mutex<State>,
     inited: AtomicBool,
+    watch: Watch,
     alive: AtomicBool,
 }
 
@@ -334,6 +384,7 @@ impl Client {
             writer: Mutex::new(stream),
             st: Mutex::new(State { salt, seq: 0, last_msg_id: 0, time_offset, pending: HashMap::new(), acks: Vec::new() }),
             inited: AtomicBool::new(false),
+            watch: Watch::new(),
             alive: AtomicBool::new(true),
         });
         let (utx, urx) = channel();
@@ -382,6 +433,7 @@ impl Client {
         let mut w = self.writer.lock().unwrap();
         send_frame(&mut w, &pkt).map_err(|e| {
             self.alive.store(false, Ordering::SeqCst);
+            let _ = w.shutdown(std::net::Shutdown::Both); // luồng đọc dừng theo → báo lỗi cho các yêu cầu đang chờ
             local_err(format!("gửi: {e}"))
         })?;
         Ok(msg_id)
@@ -464,7 +516,7 @@ impl Client {
 
     fn read_loop(self: Arc<Self>, mut stream: TcpStream, updates: Sender<Value>) {
         while self.is_alive() {
-            let pkt = match recv_frame(&mut stream) {
+            let pkt = match recv_frame(&mut Heard(&mut stream, &self.watch)) {
                 Ok(p) => p,
                 Err(e) => {
                     if self.is_alive() {
@@ -592,8 +644,15 @@ impl Client {
             }
             let mut st = c.st.lock().unwrap();
             c.flush_acks(&mut st);
+            let pulse = c.watch.pulse(Instant::now(), st.pending.values().map(|p| p.body.len()).max());
+            if pulse == Pulse::Dead {
+                drop(st);
+                eprintln!("telegram: kết nối DC {} không còn phản hồi → bỏ, sẽ nối lại", c.dc);
+                c.close();
+                return;
+            }
             ping_id += 1;
-            if ping_id % 10 == 0 {
+            if ping_id % 10 == 0 || pulse == Pulse::Ping {
                 // ping_delay_disconnect ping_id disconnect_delay
                 let mut w = Writer::new(0xf3427b8c);
                 w.i64(ping_id).i32(75);
@@ -606,5 +665,27 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+
+    #[test]
+    fn silent_connection_is_declared_dead() {
+        let secs = Duration::from_secs;
+        let w = Watch::new();
+        let t0 = w.0.lock().unwrap().0;
+        // Không chờ gì: im 30 giây mới dò. Đang chờ trả lời: dò sau 6 giây.
+        assert_eq!(w.pulse(t0 + secs(20), None), Pulse::Fine);
+        assert_eq!(w.pulse(t0 + secs(6), Some(100)), Pulse::Ping);
+        assert_eq!(w.pulse(t0 + secs(12), Some(100)), Pulse::Fine);
+        // Đang gửi phần tệp lớn → kiên nhẫn hơn.
+        assert_eq!(w.pulse(t0 + secs(17), Some(5 << 20)), Pulse::Fine);
+        assert_eq!(w.pulse(t0 + secs(17), Some(100)), Pulse::Dead);
+        // Có byte về → sống lại.
+        w.heard();
+        assert_eq!(w.pulse(Instant::now(), Some(100)), Pulse::Fine);
     }
 }

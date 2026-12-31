@@ -11,6 +11,8 @@
 //   POST /send                    messages.sendMessage / upload.saveFilePart + messages.sendMedia
 //   POST /read {threadId}         messages.readHistory / channels.readHistory
 //   GET  /events                  SSE: tin mới, cảm xúc, số chưa đọc… từ updates của máy chủ
+//   GET  /backup/latest           bản sao lưu Zacord (.7z) mới nhất trong Tin nhắn đã lưu
+//   POST /backup/upload|download  {path, …} chạy nền; GET /backup/status = tiến độ
 //   GET  /media/…                 ảnh / tệp / avatar tải qua upload.getFile (Telegram không có URL công khai)
 //
 // Mã hội thoại: user → "<id>", nhóm thường → "-<id>", channel / siêu nhóm → "-100<id>".
@@ -39,6 +41,8 @@ use crate::{now_ms, respond, s, sse_head, Request};
 const CHUNK: u64 = 1 << 20;
 /// Tệp nhỏ hơn mức này tải hết rồi mới trả (và lưu đệm); lớn hơn thì vừa tải vừa trả.
 const INLINE_MAX: u64 = 8 << 20;
+/// Tìm bản sao lưu trong chừng này trang (100 tệp / trang) của Tin nhắn đã lưu.
+const BACKUP_PAGES: usize = 30;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Unread {
@@ -124,6 +128,33 @@ pub struct Telegram {
     need_diff: AtomicBool,
     need_channel_diff: Mutex<HashSet<i64>>,
     conv_flight: Mutex<()>,
+    /// Lượt gửi / tải bản sao lưu gần nhất (chỉ một lượt mỗi lúc).
+    transfer: Mutex<Transfer>,
+}
+
+/// Tiến độ gửi / tải bản sao lưu (GET /backup/status).
+#[derive(Clone, Default)]
+struct Transfer {
+    running: bool,
+    done: u64,
+    total: u64,
+    error: String,
+}
+
+/// Tên tệp do Zacord đặt khi sao lưu ("zacord-sao-luu-20261230-1720.7z"). Chỉ nhận tên an toàn để ghi ra đĩa.
+fn is_backup_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.starts_with("zacord-sao-luu-")
+        && lower.ends_with(".7z")
+        && name.len() <= 120
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ' | '(' | ')'))
+}
+
+/// Bản sao lưu mới nhất trong một trang tin (máy chủ trả mới → cũ; vẫn lấy id lớn nhất cho chắc).
+fn newest_backup(page: &[Value]) -> Option<&Value> {
+    page.iter()
+        .filter(|m| m["media"]["document"]["_"] == "document" && is_backup_name(&convert::doc_name(&m["media"]["document"])))
+        .max_by_key(|m| i64v(&m["id"]))
 }
 
 fn home_dir() -> PathBuf {
@@ -281,6 +312,7 @@ impl Telegram {
             need_diff: AtomicBool::new(false),
             need_channel_diff: Mutex::new(HashSet::new()),
             conv_flight: Mutex::new(()),
+            transfer: Mutex::new(Transfer::default()),
         })
     }
 
@@ -574,6 +606,14 @@ impl Telegram {
         for u in users {
             let id = i64v(&u["id"]);
             let mut u = u.clone();
+            // Bản rút gọn không mang cờ danh bạ → giữ cờ đã biết, không thì bạn bè thành "Người lạ".
+            if u["min"] == true {
+                for k in ["contact", "mutual_contact"] {
+                    if let Some(v) = c.users.get(&id).and_then(|o| o.get(k)).cloned() {
+                        u[k] = v;
+                    }
+                }
+            }
             // Bản "min" (rút gọn) mang access_hash chỉ dùng được hạn chế → giữ bản đầy đủ đã có.
             if u["min"] == true || u.get("access_hash").is_none() {
                 if let Some(old) = c.users.get(&id).filter(|o| o["min"] != true) {
@@ -1709,19 +1749,23 @@ impl Telegram {
         o["name"] = json!(self.conv_name(conv));
         o["avatar"] = json!(self.peer_avatar(conv));
         o["isChannel"] = json!(self.is_broadcast(conv));
+        let mut stranger = false;
         // Chat riêng: bot / người ngoài danh bạ — thư mục của Telegram lọc theo các loại này.
         if let Some(ConvRef::User(id)) = parse_conv(conv) {
             let c = self.cache.lock().unwrap();
             if let Some(u) = c.users.get(&id) {
                 let bot = u["bot"] == true;
                 o["isBot"] = json!(bot);
-                o["isNonContact"] = json!(!bot && u["contact"] != true && u["mutual_contact"] != true && u["self"] != true);
+                let non_contact = !bot && !in_contacts(u) && u["self"] != true;
+                o["isNonContact"] = json!(non_contact);
+                // Nhãn "Người lạ": bỏ tài khoản đã xoá và tài khoản thông báo của Telegram.
+                stranger = non_contact && u["deleted"] != true && id != SERVICE_USER;
             }
         }
         o["unread"] = json!(d["unread_count"].as_i64().unwrap_or(0).max((d["unread_mark"] == true) as i64));
         o["lastReadTs"] = json!(0);
         o["isOa"] = json!(false);
-        o["isStranger"] = json!(false);
+        o["isStranger"] = json!(stranger);
         o["messageCount"] = json!(1);
         o
     }
@@ -2197,6 +2241,8 @@ impl Telegram {
         let fail = |m: String| err(400, m);
         let file_id = i64::from_le_bytes(crate::crypto::random_bytes(8).try_into().unwrap());
         let (parts, big) = (o.parts(), o.size > media::BIG_FILE);
+        // Tệp lớn gửi lâu: chịu được mạng chập chờn lâu hơn trước khi bỏ cả lượt.
+        let max_tries = if big { 10 } else { 3 };
         let method = if big { "upload.saveBigFilePart" } else { "upload.saveFilePart" };
         let ctor = tl::ctor(method).map_err(|e| fail(e.0))?.id;
         for ix in 0..parts {
@@ -2215,7 +2261,7 @@ impl Telegram {
                     Err(e) => {
                         tries += 1;
                         let wait = e.number("FLOOD_WAIT_").filter(|s| *s <= 30);
-                        if tries > 3 || (wait.is_none() && e.code != -1) {
+                        if tries > max_tries || (wait.is_none() && e.code != -1) {
                             return Err(e);
                         }
                         std::thread::sleep(Duration::from_secs(wait.unwrap_or(1) as u64 + 1));
@@ -2837,6 +2883,134 @@ impl Telegram {
         Ok(json!({ "groups": groups }))
     }
 
+    // ---- sao lưu Zacord trong Tin nhắn đã lưu ----
+
+    /// Tin mang bản sao lưu mới nhất; None = chưa có bản nào.
+    fn latest_backup(&self) -> Result<Option<Value>, RpcError> {
+        let mut offset_id = 0;
+        for _ in 0..BACKUP_PAGES {
+            let res = self.call(json!({
+                "_": "messages.search", "peer": { "_": "inputPeerSelf" }, "q": "", "filter": { "_": "inputMessagesFilterDocument" },
+                "min_date": 0, "max_date": 0, "offset_id": offset_id, "add_offset": 0, "limit": 100, "max_id": 0, "min_id": 0, "hash": 0,
+            }))?;
+            self.ingest(&res);
+            let page = res["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+            if let Some(m) = newest_backup(page) {
+                return Ok(Some(m.clone()));
+            }
+            let next = page.iter().map(|m| i64v(&m["id"])).filter(|id| *id > 0).min().unwrap_or(0);
+            if next == 0 || next == offset_id {
+                break;
+            }
+            offset_id = next;
+        }
+        Ok(None)
+    }
+
+    /// {found, name, size, date (ms), fileId} — ghi luôn tệp vào sổ để `download_backup` tải được.
+    fn latest_backup_json(&self) -> Result<Value, RpcError> {
+        let Some(m) = self.latest_backup()? else { return Ok(json!({ "found": false })) };
+        let _ = self.message_json(&m);
+        let d = &m["media"]["document"];
+        Ok(json!({
+            "found": true, "name": convert::doc_name(d), "size": i64v(&d["size"]), "date": i64v(&m["date"]) * 1000,
+            "fileId": i64v(&d["id"]).to_string(),
+        }))
+    }
+
+    /// Chạy `work` ở luồng riêng, tiến độ ở `transfer`. Đang có lượt khác → Err.
+    fn start_transfer(&self, work: impl FnOnce(&Telegram) -> Result<(), RpcError> + Send + 'static) -> Result<Value, RpcError> {
+        {
+            let mut t = self.transfer.lock().unwrap();
+            if t.running {
+                return Err(err(400, "đang gửi / tải một bản sao lưu khác"));
+            }
+            *t = Transfer { running: true, ..Default::default() };
+        }
+        let this = self.this.clone();
+        std::thread::spawn(move || {
+            let Some(tg) = this.upgrade() else { return };
+            let result = work(&tg);
+            let mut t = tg.transfer.lock().unwrap();
+            t.running = false;
+            if let Err(e) = result {
+                eprintln!("telegram: bản sao lưu lỗi: {e}");
+                t.error = if e.message.is_empty() { "lỗi không rõ".into() } else { e.message };
+            }
+        });
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Gửi tệp `path` vào Tin nhắn đã lưu với tên `name`.
+    fn upload_backup(&self, path: &str, name: &str, caption: &str) -> Result<Value, RpcError> {
+        if !is_backup_name(name) {
+            return Err(err(400, "tên bản sao lưu không hợp lệ"));
+        }
+        let file = media::prepare(path, name).map_err(|m| err(400, m))?;
+        let caption = caption.to_string();
+        self.start_transfer(move |tg| {
+            tg.transfer.lock().unwrap().total = file.size;
+            let input = tg.upload(&file, &mut |n| tg.transfer.lock().unwrap().done += n)?;
+            let media = json!({
+                "_": "inputMediaUploadedDocument", "file": input, "mime_type": file.mime, "force_file": true,
+                "attributes": [{ "_": "documentAttributeFilename", "file_name": file.name }],
+            });
+            let res = tg.call(json!({
+                "_": "messages.sendMedia", "peer": { "_": "inputPeerSelf" }, "media": media, "message": caption, "random_id": random_id(),
+            }))?;
+            tg.emit_sent(&tg.my_id().to_string(), &caption, &res, 0);
+            Ok(())
+        })
+    }
+
+    /// Tải tệp `file_id` (từ `latest_backup_json`) về `path`; ghi ra tệp .part trước, đủ dung lượng mới đổi tên.
+    fn download_backup(&self, file_id: &str, path: &str) -> Result<Value, RpcError> {
+        let key = format!("d{file_id}");
+        let path = PathBuf::from(path);
+        if !path.is_absolute() || !path.file_name().and_then(|n| n.to_str()).is_some_and(is_backup_name) {
+            return Err(err(400, "đường dẫn lưu không hợp lệ"));
+        }
+        let file = self.cache.lock().unwrap().files.get(&key).cloned().ok_or_else(|| err(404, "không còn thấy bản sao lưu này"))?;
+        self.start_transfer(move |tg| {
+            tg.transfer.lock().unwrap().total = file.size;
+            let part = path.with_extension("7z.part");
+            let result = tg.fetch_to(&key, file, &part);
+            if let Err(e) = result.and_then(|()| std::fs::rename(&part, &path).map_err(|e| err(400, format!("không ghi được tệp: {e}")))) {
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
+            Ok(())
+        })
+    }
+
+    fn fetch_to(&self, key: &str, mut file: FileRef, part: &std::path::Path) -> Result<(), RpcError> {
+        let disk = |e: std::io::Error| err(400, format!("không ghi được tệp: {e}"));
+        let mut out = std::fs::File::create(part).map_err(disk)?;
+        let (mut dc, mut offset, mut tries) = (file.dc, 0u64, 0);
+        while offset < file.size {
+            match self.get_chunk(&mut dc, &Self::location_of(&file, ""), offset, CHUNK) {
+                Ok(bytes) if bytes.is_empty() => return Err(err(400, "tệp trên Telegram bị thiếu dữ liệu")),
+                Ok(bytes) => {
+                    out.write_all(&bytes).map_err(disk)?;
+                    offset += bytes.len() as u64;
+                    tries = 0;
+                    self.transfer.lock().unwrap().done = offset;
+                }
+                // Tham chiếu tệp hết hạn → đọc lại tin để lấy bản mới; mất mạng → chờ rồi tải tiếp từ chỗ dở.
+                Err(e) if tries < 10 && e.message.starts_with("FILE_REFERENCE_") => {
+                    tries += 1;
+                    file = self.refresh_ref(key).ok_or(e)?;
+                }
+                Err(e) if tries < 10 && e.code == -1 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        out.sync_all().map_err(disk)
+    }
+
     // ---- tải ảnh / tệp về (upload.getFile) ----
 
     /// Kết nối tới DC giữ tệp. DC nhà → kết nối chính; DC khác → kết nối riêng, mượn đăng nhập bằng
@@ -3171,6 +3345,8 @@ impl Telegram {
                 }
                 if self.logged_in() {
                     respond(&stream, "200 OK", &json!({ "ok": true }))
+                } else if self.restoring.load(Ordering::SeqCst) {
+                    respond(&stream, "503 Service Unavailable", &json!({ "error": "Đang kết nối tới Telegram…" }))
                 } else {
                     respond(&stream, "401 Unauthorized", &json!({ "error": "Chưa đăng nhập Telegram." }))
                 }
@@ -3195,6 +3371,13 @@ impl Telegram {
             }
             // Mọi endpoint theo phiên còn lại cần đăng nhập.
             (_, ["session", _, ..]) if !self.logged_in() => respond(&stream, "401 Unauthorized", &json!({ "error": "Chưa đăng nhập Telegram." })),
+            ("GET", ["session", _, "backup", "latest"]) => reply(self.latest_backup_json()),
+            ("GET", ["session", _, "backup", "status"]) => {
+                let t = self.transfer.lock().unwrap().clone();
+                respond(&stream, "200 OK", &json!({ "running": t.running, "done": t.done, "total": t.total, "error": t.error }))
+            }
+            ("POST", ["session", _, "backup", "upload"]) => reply(self.upload_backup(s(b, "path"), s(b, "name"), s(b, "caption"))),
+            ("POST", ["session", _, "backup", "download"]) => reply(self.download_backup(s(b, "fileId"), s(b, "path"))),
             ("GET", ["session", _, "conversations"]) => reply(self.conversations()),
             ("GET", ["session", _, "messages"]) => {
                 let (conv, before) = (q("threadId"), q("beforeTs").parse().unwrap_or(0));
@@ -3338,7 +3521,7 @@ impl Telegram {
             // Telegram không có "kết bạn": người trong danh bạ coi như bạn.
             ("GET", ["session", _, "friend-request", uid]) => {
                 let id: i64 = uid.parse().unwrap_or(0);
-                let contact = self.cache.lock().unwrap().users.get(&id).is_some_and(|u| u["contact"] == true || u["mutual_contact"] == true);
+                let contact = self.cache.lock().unwrap().users.get(&id).is_some_and(in_contacts);
                 respond(&stream, "200 OK", &json!({ "data": { "is_friend": i32::from(contact), "is_requesting": 0, "is_requested": 0 } }))
             }
             ("GET", ["session", _, "mutual-groups", uid]) => reply(self.common_chats(uid.parse().unwrap_or(0))),
@@ -3357,6 +3540,13 @@ impl Telegram {
 }
 
 // ---- trả tệp qua HTTP ----
+
+/// Tài khoản gửi thông báo của Telegram (mã đăng nhập…).
+const SERVICE_USER: i64 = 777000;
+
+fn in_contacts(u: &Value) -> bool {
+    u["contact"] == true || u["mutual_contact"] == true
+}
 
 /// Lỗi "ai đã đọc" của Telegram → câu giải thích (None = lỗi khác).
 fn read_note(error: &str) -> Option<&'static str> {
@@ -3507,6 +3697,36 @@ mod tests {
         assert_eq!(b64url(b"ab"), "YWI");
         assert_eq!(b64url(b"abc"), "YWJj");
         assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
+    }
+
+    #[test]
+    fn finds_newest_zacord_backup() {
+        let doc = |id: i64, name: &str| json!({ "_": "message", "id": id, "media": { "_": "messageMediaDocument", "document": {
+            "_": "document", "id": id, "mime_type": "application/x-7z-compressed", "attributes": [{ "_": "documentAttributeFilename", "file_name": name }] } } });
+        let page = [
+            doc(9, "anh-cuoi.7z"),
+            json!({ "_": "message", "id": 8, "message": "zacord-sao-luu-x.7z" }),
+            doc(5, "zacord-sao-luu-20261230-172000.7z"),
+            doc(7, "zacord-sao-luu-20261231-080000.7z"),
+        ];
+        assert_eq!(newest_backup(&page).unwrap()["id"], 7);
+        assert!(newest_backup(&page[..2]).is_none());
+        // Tên được dùng làm tên tệp trên máy → không nhận đường dẫn.
+        assert!(!is_backup_name("zacord-sao-luu-../../x.7z") && !is_backup_name("zacord-sao-luu-1.7z.exe"));
+    }
+
+    #[test]
+    fn backup_requests_encode() {
+        let input = json!({ "_": "inputFileBig", "id": "5", "parts": 40, "name": "a.7z" });
+        for q in [
+            json!({ "_": "messages.search", "peer": { "_": "inputPeerSelf" }, "q": "", "filter": { "_": "inputMessagesFilterDocument" },
+                "min_date": 0, "max_date": 0, "offset_id": 0, "add_offset": 0, "limit": 100, "max_id": 0, "min_id": 0, "hash": 0 }),
+            json!({ "_": "messages.sendMedia", "peer": { "_": "inputPeerSelf" }, "message": "x", "random_id": random_id(), "media": {
+                "_": "inputMediaUploadedDocument", "file": input, "mime_type": "application/x-7z-compressed", "force_file": true,
+                "attributes": [{ "_": "documentAttributeFilename", "file_name": "a.7z" }] } }),
+        ] {
+            tl::encode(&q).unwrap();
+        }
     }
 
     #[test]

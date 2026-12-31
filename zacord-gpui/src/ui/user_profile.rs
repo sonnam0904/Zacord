@@ -186,10 +186,15 @@ impl UserProfileDialog {
         let uid = self.user_id.clone();
         ui::api(
             cx,
-            move || client.friend_request_status(&uid),
+            move || {
+                // Hồ sơ của chính mình (Zalo: id dài hoặc ngắn; Lotus: có cả trong danh bạ) → không có nút kết bạn.
+                let is_me = client.me().is_ok_and(|v| jarr(&v, "ids").iter().any(|id| id.as_str() == Some(uid.as_str())));
+                if is_me { Ok(None) } else { client.friend_request_status(&uid).map(Some) }
+            },
             |this, result, cx| {
                 match result {
-                    Ok(o) => {
+                    Ok(None) => this.set_action(FriendState::Unknown),
+                    Ok(Some(o)) => {
                         let d = match o.get("data") {
                             Some(data) if data.is_object() => data,
                             _ => &o,

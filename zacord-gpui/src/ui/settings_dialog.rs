@@ -10,7 +10,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 
-use crate::bridge::{CancelFlag, SyncEvent, ZcaClient};
+use crate::bridge::{AccountKind, CancelFlag, SyncEvent, ZcaClient, telegram_backup};
 use crate::theme;
 use crate::ui::text_input::TextInput;
 use crate::ui::{self, AppEvent, icons};
@@ -33,7 +33,11 @@ const PAGE_UTIL: usize = 4;
 const PAGE_DEBUG: usize = 6;
 
 pub struct SettingsDialog {
+    /// zca-server (dữ liệu, thư viện ảnh, sao lưu đều nằm ở đây, dù mở Cài đặt từ kênh nào).
     client: ZcaClient,
+    telegram: ZcaClient,
+    /// Đang tìm bản sao lưu mới nhất trên Telegram.
+    finding_backup: bool,
     focus_handle: FocusHandle,
     page: usize,
     // ---- trang Dữ liệu ----
@@ -93,7 +97,7 @@ impl Drop for SettingsDialog {
 }
 
 impl SettingsDialog {
-    pub fn new(client: ZcaClient, cx: &mut Context<Self>) -> Self {
+    pub fn new(client: ZcaClient, telegram: ZcaClient, cx: &mut Context<Self>) -> Self {
         use crate::bridge::bankcard::{KEY_API_KEY, KEY_CLIENT_ID};
         let vietqr_id = cx.new(|cx| {
             TextInput::new("Client ID", cx).with_text(crate::settings::get_str(KEY_CLIENT_ID))
@@ -115,6 +119,8 @@ impl SettingsDialog {
             bank_status: SharedString::default(),
             bank_color: theme::TEXT_MUTED,
             client,
+            telegram,
+            finding_backup: false,
             focus_handle: cx.focus_handle(),
             page: PAGE_DATA,
             log: Vec::new(),
@@ -185,6 +191,7 @@ impl SettingsDialog {
     }
 
     fn library_action(&mut self, action: &'static str, path: String, password: Option<String>, cx: &mut Context<Self>) {
+        telegram_backup::clear();
         let client = self.client.clone();
         ui::api(cx, move || client.media_library_action(action, &path, password.as_deref()), |this, result, cx| {
             if let Err(e) = result {
@@ -232,6 +239,77 @@ impl SettingsDialog {
         })
         .detach();
         ui::open_modal(dialog, cx);
+    }
+
+    /// Hỏi mật khẩu rồi nén + gửi lên Tin nhắn đã lưu của Telegram.
+    fn backup_to_telegram(&mut self, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| {
+            BackupPasswordDialog::new(Mode::Export, cx)
+                .with_note("Bản sao lưu sẽ được gửi vào Tin nhắn đã lưu (Saved Messages) của tài khoản Telegram đang đăng nhập.")
+        });
+        cx.subscribe(&dialog, |this, _, ev: &BackupPassword, cx| {
+            this.lib_error = None;
+            telegram_backup::start_backup(this.client.clone(), this.telegram.clone(), ev.0.clone());
+            cx.notify();
+        })
+        .detach();
+        ui::open_modal(dialog, cx);
+    }
+
+    /// Tìm bản mới nhất → cho biết là bản nào + hỏi mật khẩu → tải về và khôi phục.
+    fn restore_from_telegram(&mut self, cx: &mut Context<Self>) {
+        self.finding_backup = true;
+        self.lib_error = None;
+        telegram_backup::clear();
+        cx.notify();
+        let telegram = self.telegram.clone();
+        ui::api(cx, move || telegram_backup::latest(&telegram), |this, result, cx| {
+            this.finding_backup = false;
+            cx.notify();
+            let found = match result {
+                Ok(Some(found)) => found,
+                Ok(None) => {
+                    this.lib_error = Some("Không thấy bản sao lưu Zacord nào trong Tin nhắn đã lưu của Telegram.".into());
+                    return;
+                }
+                Err(e) => {
+                    this.lib_error = Some(format!("Không tìm được bản sao lưu trên Telegram: {}", e.message).into());
+                    return;
+                }
+            };
+            let sent = chrono::DateTime::from_timestamp_millis(found.date_ms)
+                .map(|t| t.with_timezone(&chrono::Local).format("%H:%M ngày %d/%m/%Y").to_string())
+                .unwrap_or_default();
+            let note = format!("Bản mới nhất trên Telegram: {} ({}), gửi lúc {sent}.", found.name, telegram_backup::mb(found.size));
+            let dialog = cx.new(|cx| BackupPasswordDialog::new(Mode::Import, cx).with_note(note));
+            cx.subscribe(&dialog, move |this, _, ev: &BackupPassword, cx| {
+                telegram_backup::start_restore(this.client.clone(), this.telegram.clone(), found.clone(), ev.0.clone());
+                cx.notify();
+            })
+            .detach();
+            ui::open_modal(dialog, cx);
+        });
+    }
+
+    /// Nút gắn với Telegram: chưa đăng nhập → mờ, rê vào có chú thích, bấm thì mở hộp đăng nhập Telegram.
+    fn telegram_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        ready: bool,
+        action: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        if !self.telegram.is_signed_in() {
+            return ui::disabled_button(id, label)
+                .cursor_pointer()
+                .tooltip(ui::tip("Cần đăng nhập tài khoản Telegram"))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(AppEvent::Login(AccountKind::Telegram))));
+        }
+        if !ready {
+            return ui::disabled_button(id, label);
+        }
+        ui::secondary_button(id, label).on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
     }
 
     fn import_library(&mut self, cx: &mut Context<Self>) {
@@ -415,9 +493,6 @@ impl SettingsDialog {
         let job = &self.lib.as_ref()?["job"];
         let job_running = job["running"].as_bool().unwrap_or(false);
         let job_msg = job["message"].as_str().unwrap_or("").to_string();
-        if job_msg.is_empty() {
-            return None;
-        }
         let (done, total) = (job["done"].as_u64().unwrap_or(0), job["total"].as_u64().unwrap_or(0));
         let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
         let color = if job["error"].as_bool().unwrap_or(false) {
@@ -428,13 +503,21 @@ impl SettingsDialog {
             theme::GREEN
         };
         let text = if job_running && total > 0 && job["kind"] == "move" { format!("{job_msg} {done}/{total}") } else { job_msg };
+        Self::progress_view(text, color, job_running.then_some(frac))
+    }
+
+    /// Một dòng trạng thái + thanh tiến độ (`frac` = Some khi đang chạy). Chữ rỗng → None.
+    fn progress_view(text: String, color: u32, frac: Option<f32>) -> Option<gpui::Div> {
+        if text.is_empty() {
+            return None;
+        }
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.))
                 .child(div().text_size(px(13.)).text_color(rgb(color)).child(SharedString::from(text)))
-                .when(job_running, |d| {
+                .when_some(frac, |d, frac| {
                     d.child(
                         div().h(px(6.)).w_full().rounded(px(3.)).bg(rgb(theme::BG_RAIL)).child(
                             div().h_full().rounded(px(3.)).bg(rgb(theme::BLURPLE)).w(gpui::relative(frac.clamp(0.02, 1.0))),
@@ -480,7 +563,9 @@ impl SettingsDialog {
             return card.child(muted("Đang tải…"));
         };
         let seven = lib["sevenZip"].as_bool().unwrap_or(false);
-        let job_running = lib["job"]["running"].as_bool().unwrap_or(false);
+        let remote = telegram_backup::status();
+        let job_running = lib["job"]["running"].as_bool().unwrap_or(false) || telegram_backup::running() || self.finding_backup;
+        let ready = seven && !job_running;
         let card = card
             .when(!seven, |d| {
                 d.child(div().text_size(px(12.)).text_color(rgb(theme::YELLOW)).child("Cần cài 7-Zip: sudo apt install 7zip"))
@@ -499,8 +584,26 @@ impl SettingsDialog {
                     } else {
                         ui::secondary_button("lib-import", "Khôi phục từ .7z…").on_click(cx.listener(|this, _, _, cx| this.import_library(cx)))
                     }),
-            );
-        let backup_job = matches!(lib["job"]["kind"].as_str(), Some("export" | "import"));
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(self.telegram_button("lib-tg-export", "Sao lưu lên Telegram", ready, Self::backup_to_telegram, cx))
+                    .child(self.telegram_button("lib-tg-import", "Khôi phục từ Telegram", ready, Self::restore_from_telegram, cx)),
+            )
+            .child(div().text_size(px(12.)).text_color(rgb(theme::TEXT_DIM)).child(
+                "Bản trên Telegram nằm trong Tin nhắn đã lưu của bạn, tối đa 2 GB. Mật khẩu chỉ bảo vệ clipboard và Ví QR: tin nhắn và ảnh trong file không được mã hoá.",
+            ))
+            .when(self.finding_backup, |d| d.child(muted("Đang tìm bản sao lưu mới nhất trên Telegram…")));
+        // Đang / vừa làm với Telegram → hiện tiến độ của lượt đó thay cho bước nén / giải nén lẻ của máy chủ.
+        if let Some(s) = remote {
+            let color = if s.error { theme::RED } else if s.running { theme::TEXT } else { theme::GREEN };
+            return card.when_some(Self::progress_view(s.message, color, s.running.then(|| s.progress.unwrap_or(0.0))), |d, v| d.child(v));
+        }
+        // Bước nén / giải nén của lượt Telegram trước: câu kết quả chỉ tới tệp tạm đã xoá → không hiện.
+        let for_telegram = lib["job"]["message"].as_str().is_some_and(|m| m.contains(telegram_backup::WORK_DIR));
+        let backup_job = matches!(lib["job"]["kind"].as_str(), Some("export" | "import")) && !for_telegram;
         card.when(backup_job, |d| d.when_some(self.render_job_view(), |d, v| d.child(v)))
             .when_some(self.lib_error.clone(), |d, e| d.child(div().text_size(px(13.)).text_color(rgb(theme::RED)).child(e)))
     }

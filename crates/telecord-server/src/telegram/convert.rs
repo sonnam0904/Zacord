@@ -220,7 +220,7 @@ fn photo_urls(p: &Value, base: &str, origin: (&str, i64), reg: &mut Vec<FileRef>
 }
 
 /// Tên tệp: thuộc tính tên của Telegram, không có thì đặt theo loại.
-fn doc_name(d: &Value) -> String {
+pub fn doc_name(d: &Value) -> String {
     if let Some(n) = attr(d, "documentAttributeFilename").and_then(|a| a["file_name"].as_str()).filter(|n| !n.trim().is_empty()) {
         // Tên do người gửi đặt: bỏ ký tự phân cách đường dẫn.
         return n.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '_' } else { c }).collect();

@@ -7,6 +7,8 @@
 //
 // Sticker động của Telegram / Lotus là tệp .tgs (Lottie nén gzip, vẽ bằng `tlottie`) hoặc .webm (VP9 nền trong
 // suốt, giải mã bằng mpv đi kèm app) → cũng dựng thành `RenderImage` nhiều frame, giữ trong bộ nhớ có giới hạn.
+// Loại này chạy tới 60 khung / giây nên tự chọn khung theo đồng hồ (`Playback`) thay vì để GPUI đếm: `img` chỉ nhích
+// một khung mỗi lần vẽ, app vẽ chậm hơn nhịp của sticker là sticker chạy chậm theo.
 //
 //   sticker_anim::sticker(id, &info, size, cx)   sticker (động nếu có sprite, không thì ảnh tĩnh)
 
@@ -16,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, ElementId, Global, ObjectFit, RenderImage, img, prelude::*, px};
+use gpui::{AnyElement, App, Corners, ElementId, Global, ObjectFit, RenderImage, canvas, img, prelude::*, px};
 
 use crate::bridge::{StickerInfo, fetch_bytes};
 use crate::ui::images;
@@ -86,6 +88,7 @@ fn animated(info: &StickerInfo, cx: &mut App) -> Option<Arc<RenderImage>> {
 
 /// Cạnh (px) của khung hình đã vẽ = cỡ sticker trong khung chat.
 pub const SIDE: u32 = 160;
+/// Đủ cho sticker Telegram dài nhất (3 giây, 60 khung / giây); dài hơn thì giảm số khung / giây.
 const MAX_FRAMES: u32 = 180;
 /// Tổng bộ nhớ cho các sticker động; vượt thì bỏ những cái không còn hiện trên màn hình, cũ nhất trước.
 const MOTION_BUDGET: usize = 128 * 1024 * 1024;
@@ -93,9 +96,38 @@ const MOTION_IDLE: Duration = Duration::from_secs(5);
 
 enum Motion {
     Loading,
-    Ready { image: Arc<RenderImage>, bytes: usize, used: Instant },
+    Ready { image: Arc<RenderImage>, bytes: usize, used: Instant, play: Playback },
     /// Không đọc được → hiện ảnh tĩnh.
     Failed,
+}
+
+/// Không vẽ quá lâu (cuộn khuất, rời chuột) → lần hiện sau chạy lại từ đầu.
+const REPLAY_AFTER: Duration = Duration::from_millis(500);
+
+/// Vị trí đang chạy của một sticker động — chung cho mọi chỗ hiện cùng sticker.
+struct Playback {
+    started: Instant,
+    /// Số khung đã đi qua từ `started` (chưa chia vòng lặp).
+    shown: u64,
+}
+
+impl Playback {
+    fn new(now: Instant) -> Self {
+        Self { started: now, shown: 0 }
+    }
+
+    /// Khung cần vẽ lúc `now`. Lệch dưới 3/4 khung thì chưa đổi, chậm chưa tới 2 khung thì chỉ nhích một: nhịp vẽ của
+    /// màn hình xê dịch vài ms không làm khung bị lặp / nhảy cóc. Chậm hơn nữa → nhảy tới đúng thời điểm.
+    fn frame(&mut self, now: Instant, delay: Duration, count: usize) -> usize {
+        let at = now.duration_since(self.started).as_secs_f64() / delay.as_secs_f64().max(0.001);
+        let behind = at - self.shown as f64;
+        if behind >= 2.0 {
+            self.shown = at as u64;
+        } else if behind >= 0.75 {
+            self.shown += 1;
+        }
+        (self.shown % count.max(1) as u64) as usize
+    }
 }
 
 #[derive(Default)]
@@ -126,8 +158,8 @@ fn lottie_frames(json: &[u8]) -> Option<Frames> {
     let composition = tlottie::Composition::parse_with_options(json, &tlottie::Limits::default(), &options).ok()?;
     let fps = if composition.frame_rate.is_finite() { composition.frame_rate.clamp(1.0, 120.0) } else { 30.0 };
     let count = composition.frame_count().max(1);
-    // Tối đa 30 khung / giây: đủ mượt, đỡ một nửa bộ nhớ so với 60.
-    let step = ((fps / 30.0).round() as u32).max(1).max(count.div_ceil(MAX_FRAMES));
+    // Sticker Telegram gốc là 60 khung / giây: giữ nguyên, bỏ bớt khung là thấy giật.
+    let step = ((fps / 60.0).round() as u32).max(1).max(count.div_ceil(MAX_FRAMES));
     let delay = Duration::from_secs_f32(step as f32 / fps);
     let mut renderer = tlottie::CPURenderer::new(composition);
     let mut pixels = vec![0u32; (SIDE * SIDE) as usize];
@@ -141,7 +173,8 @@ fn lottie_frames(json: &[u8]) -> Option<Frames> {
 
 /// mpv đọc tệp từ stdin, trả các khung BGRA thô qua stdout. `libvpx-vp9` vì bộ giải mã VP9 mặc định bỏ kênh trong suốt.
 fn webm_frames(bytes: &[u8]) -> Option<Frames> {
-    const FPS: u32 = 25;
+    // Bằng nhịp gốc của sticker video Telegram; đổi sang nhịp khác là khung bị lặp / mất không đều.
+    const FPS: u32 = 30;
     let filter = format!(
         "--vf=lavfi=[fps={FPS},scale={SIDE}:{SIDE}:force_original_aspect_ratio=decrease,format=bgra,pad={SIDE}:{SIDE}:-1:-1:color=black@0]"
     );
@@ -164,7 +197,7 @@ fn webm_frames(bytes: &[u8]) -> Option<Frames> {
     let _ = child.wait();
     let _ = writer.join();
     read.ok()?;
-    raw.chunks_exact(size).map(|f| frame(f.to_vec(), Duration::from_millis(1000 / FPS as u64))).collect()
+    raw.chunks_exact(size).map(|f| frame(f.to_vec(), Duration::from_secs(1) / FPS)).collect()
 }
 
 /// `pixels`: BGRA, màu đã nhân sẵn độ trong suốt → GPUI cần màu gốc.
@@ -181,7 +214,8 @@ fn frame(mut pixels: Vec<u8>, delay: Duration) -> Option<image::Frame> {
     Some(image::Frame::from_parts(buffer, 0, 0, image::Delay::from_saturating_duration(delay)))
 }
 
-fn motion(url: &str, cx: &mut App) -> Option<Arc<RenderImage>> {
+/// Ảnh nhiều khung của sticker + khung cần vẽ ngay lúc này.
+fn motion(url: &str, cx: &mut App) -> Option<(Arc<RenderImage>, usize)> {
     if !url.starts_with("http") {
         return None;
     }
@@ -189,9 +223,14 @@ fn motion(url: &str, cx: &mut App) -> Option<Arc<RenderImage>> {
         cx.set_global(MotionStore::default());
     }
     match cx.global_mut::<MotionStore>().0.get_mut(url) {
-        Some(Motion::Ready { image, used, .. }) => {
-            *used = Instant::now();
-            return Some(image.clone());
+        Some(Motion::Ready { image, used, play, .. }) => {
+            let now = Instant::now();
+            if now.duration_since(*used) > REPLAY_AFTER {
+                *play = Playback::new(now);
+            }
+            *used = now;
+            let frame = play.frame(now, image.delay(0).into(), image.frame_count());
+            return Some((image.clone(), frame));
         }
         Some(_) => return None,
         None => {}
@@ -212,7 +251,8 @@ fn motion(url: &str, cx: &mut App) -> Option<Arc<RenderImage>> {
         let entry = match task.await {
             Some(frames) => {
                 let bytes = frames.len() * (SIDE * SIDE * 4) as usize;
-                Motion::Ready { image: Arc::new(RenderImage::new(frames)), bytes, used: Instant::now() }
+                let now = Instant::now();
+                Motion::Ready { image: Arc::new(RenderImage::new(frames)), bytes, used: now, play: Playback::new(now) }
             }
             None => Motion::Failed,
         };
@@ -257,8 +297,20 @@ fn evict(store: &mut HashMap<String, Motion>, now: Instant) -> Vec<Arc<RenderIma
 /// Sticker cỡ `size` px: chạy hoạt ảnh nếu là sticker động (sprite đã tải), không thì ảnh tĩnh.
 /// `id` phải duy nhất trong view — GPUI giữ trạng thái khung hình theo id (xem `images::frame_id`).
 pub fn sticker(id: impl Into<ElementId>, info: &StickerInfo, size: f32, cx: &mut App) -> AnyElement {
-    let moving = if info.anim_url.is_empty() { animated(info, cx) } else { motion(&info.anim_url, cx) };
-    if let Some(image) = moving {
+    if let Some((image, frame)) = motion(&info.anim_url, cx) {
+        // Khung hình vuông, cùng tỉ lệ với ô → vẽ thẳng, xin vẽ lại ở nhịp kế tiếp của màn hình.
+        return canvas(
+            |_, window, _| window.request_animation_frame(),
+            move |bounds, _, window, _| {
+                let _ = window.paint_image(bounds, Corners::default(), image, frame, false);
+            },
+        )
+        .size(px(size))
+        .flex_none()
+        .into_any_element();
+    }
+    let sprite = if info.anim_url.is_empty() { animated(info, cx) } else { None };
+    if let Some(image) = sprite {
         let id = images::frame_id(id, image.id.0 as u64);
         return img(image).id(id).size(px(size)).flex_none().object_fit(ObjectFit::Contain).into_any_element();
     }
@@ -284,12 +336,32 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(LOTTIE.as_bytes()).unwrap();
         let frames = decode_motion(&gz.finish().unwrap()).unwrap();
-        assert_eq!(frames.len(), 30, "60 khung/giây → 30");
+        assert_eq!(frames.len(), 60, "giữ đủ 60 khung/giây");
         let at = |ix: usize, x: u32| frames[ix].buffer().get_pixel(x, SIDE / 2).0;
         // BGRA: đỏ = [0, 0, 255, 255]; hình chạy từ trái sang phải.
         assert_eq!((at(0, 40), at(0, 120)), ([0, 0, 255, 255], [0, 0, 0, 0]));
-        assert_eq!((at(29, 40), at(29, 120)), ([0, 0, 0, 0], [0, 0, 255, 255]));
+        assert_eq!((at(59, 40), at(59, 120)), ([0, 0, 0, 0], [0, 0, 255, 255]));
         assert!(decode_motion(b"khong phai sticker").is_none() && decode_motion(&[0x1f, 0x8b, 1]).is_none());
+    }
+
+    /// Các khung đã vẽ khi màn hình vẽ lúc `times` (ms).
+    fn play(delay: Duration, times: impl IntoIterator<Item = f64>) -> Vec<usize> {
+        let start = Instant::now();
+        let mut playback = Playback::new(start);
+        times.into_iter().map(|ms| playback.frame(start + Duration::from_secs_f64(ms / 1000.0), delay, 1000)).collect()
+    }
+
+    #[test]
+    fn frames_follow_the_clock() {
+        let vsync = |ix: usize| ix as f64 * 1000.0 / 60.0;
+        // Nhịp vẽ xê dịch ±3 ms quanh 60 Hz.
+        let shaky = |ix: usize| vsync(ix) + if ix == 0 { 0.0 } else { [3.0, -3.0, 0.0, -2.0, 2.0][ix % 5] };
+        let fps = |n: u32| Duration::from_secs(1) / n;
+        // 60 khung/giây: mỗi lần vẽ đúng một khung mới. 30: đều đặn hai lần vẽ một khung.
+        assert_eq!(play(fps(60), (0..200).map(shaky)), (0..200).collect::<Vec<_>>());
+        assert_eq!(play(fps(30), (0..200).map(shaky)), (0..200).map(|ix| ix / 2).collect::<Vec<_>>());
+        // App chỉ vẽ được 20 lần / giây: bỏ khung nhưng vẫn đúng tốc độ (1 giây = 60 khung).
+        assert_eq!(play(fps(60), (0..=20).map(|ix| ix as f64 * 50.0 + 0.1)).last(), Some(&60));
     }
 
     #[test]

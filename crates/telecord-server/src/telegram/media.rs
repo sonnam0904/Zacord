@@ -109,6 +109,7 @@ pub fn mime_of(name: &str) -> &'static str {
         "wav" => "audio/wav",
         "pdf" => "application/pdf",
         "zip" => "application/zip",
+        "7z" => "application/x-7z-compressed",
         "txt" | "log" | "md" => "text/plain",
         "csv" => "text/csv",
         "html" | "htm" => "text/html",

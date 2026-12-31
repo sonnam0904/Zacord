@@ -31,6 +31,7 @@ pub mod completion_popup;
 pub mod contacts;
 pub mod create_group;
 pub mod chat_folders;
+pub mod chat_scrollbar;
 pub mod clip_popup;
 pub mod calendar;
 pub mod clipboard_manager;
@@ -141,6 +142,8 @@ pub enum AppEvent {
     WalletChanged,
     /// Mở Cài đặt → "Tra cứu tài khoản" (nhập key VietQR để tra tên chủ tài khoản).
     OpenBankLookupSettings,
+    /// Mở hộp đăng nhập của một kênh, đè lên hộp thoại đang mở (Cài đặt → Sao lưu lên Telegram).
+    Login(crate::bridge::AccountKind),
     /// Vừa đổi key tra cứu → tra lại tên chủ TK cho các thẻ ngân hàng đang hiện.
     BankLookupKeysChanged,
     /// Vừa cất một thứ vào một nút trên thanh tiêu đề (đánh dấu tin → Hộp thư đến, lưu mã QR → Ví QR,

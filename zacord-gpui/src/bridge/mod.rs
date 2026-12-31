@@ -11,6 +11,7 @@ pub mod local_media;
 pub mod lota_mirror;
 pub mod lotus_content;
 pub mod peer_map;
+pub mod telegram_backup;
 pub mod types;
 
 pub use client::{

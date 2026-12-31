@@ -152,13 +152,13 @@ impl MessageView {
                 )
             })
             // Nhóm → "Thêm thành viên" (dialog chọn bạn bè). Chat 1-1 → nút KẾT BẠN: đã là bạn thì tô
-            // xanh (cùng màu nút ghim đang bật); bấm → mở hồ sơ (gửi/huỷ lời mời kết bạn ở đó). OA → ẩn.
+            // xanh (cùng màu nút ghim đang bật); bấm → mở hồ sơ (gửi/huỷ lời mời kết bạn ở đó). OA, chat với chính mình → ẩn.
             .map(|d| match self.ty {
                 ThreadType::Group => d.child(
                     ui::icon_button("hdr-add", "addmember", "Thêm thành viên")
                         .on_click(cx.listener(|this, _, _, cx| this.add_member_flow(cx))),
                 ),
-                ThreadType::User if !self.is_oa => {
+                ThreadType::User if !self.is_oa && !self.my_ids.contains(&self.thread_id) => {
                     let is_friend = !self.is_stranger;
                     d.child(
                         ui::icon_button_colored(
@@ -253,6 +253,7 @@ impl MessageView {
                     .min_h_0()
                     .pt(px(8.))
                     .child(messages)
+                    .child(super::chat_scrollbar::render(cx.entity(), self.list_state.clone()))
                     // Đang xem tin cũ (không bám đáy) → nút mũi tên nhảy nhanh xuống tin mới nhất.
                     .when(self.is_scrolled_up(), |d| {
                         d.child(
@@ -1463,7 +1464,8 @@ impl MessageView {
                                 .absolute()
                                 .inset_0()
                                 .rounded(px(4.))
-                                .occlude()
+                                // Chặn bấm nhưng để con lăn xuống tới danh sách: vẫn cuộn được khi đang chọn.
+                                .block_mouse_except_scroll()
                                 .when(picked, |d| d.bg(theme::alpha(theme::BLURPLE, 0.16)))
                                 .when(selectable, |d| {
                                     d.cursor_pointer()

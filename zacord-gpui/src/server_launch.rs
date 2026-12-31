@@ -175,6 +175,8 @@ fn ensure_side_server(
         return dev_server(name, default_port, false);
     };
     let base: u16 = std::env::var(port_env).ok().and_then(|p| p.parse().ok()).unwrap_or(default_port);
+    // Còn sót server của bản CŨ (app từng sập hoặc vừa nâng cấp) → tắt, không thì app mới cứ dùng mãi máy chủ cũ.
+    stop_replaced(&server, base);
     // Đang chạy sẵn (lần chạy trước / cửa sổ khác) → dùng lại.
     if healthy(base) {
         return Some(Ok(format!("http://127.0.0.1:{base}")));
@@ -208,6 +210,51 @@ fn ensure_side_server(
         }
     }
     Some(Err(format!("{name} không khởi động được")))
+}
+
+/// Tắt server `server` đang giữ cổng `port` nếu tệp chạy của nó đã bị thay bằng bản khác (cài gói mới đè lên). Chỉ Linux:
+/// ở đó tệp đang chạy vẫn bị thay được và /proc cho biết điều này. (zca-server của gói .deb: launcher bash lo.)
+#[cfg(target_os = "linux")]
+fn stop_replaced(server: &Path, port: u16) {
+    let alive = |pid: u32| replaced_servers(server, port).contains(&pid);
+    for pid in replaced_servers(server, port) {
+        log::warn!("zacord: tắt {} của phiên bản cũ (pid {pid})", server.display());
+        for signal in ["-TERM", "-KILL"] {
+            let _ = Command::new("kill").arg(signal).arg(pid.to_string()).stderr(Stdio::null()).status();
+            let asked = Instant::now();
+            while alive(pid) && asked.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if !alive(pid) {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stop_replaced(_: &Path, _: u16) {}
+
+/// pid các tiến trình chạy từ đúng đường dẫn `server` với `--port <port>` mà tệp chạy đã bị xoá / thay.
+#[cfg(target_os = "linux")]
+fn replaced_servers(server: &Path, port: u16) -> Vec<u32> {
+    let path = server.canonicalize().unwrap_or_else(|_| server.to_path_buf());
+    let gone = PathBuf::from(format!("{} (deleted)", path.display()));
+    let port = port.to_string();
+    let on_port = |dir: &Path| {
+        let args = std::fs::read(dir.join("cmdline")).unwrap_or_default();
+        let args: Vec<&[u8]> = args.split(|b| *b == 0).collect();
+        args.windows(2).any(|w| w[0] == b"--port" && w[1] == port.as_bytes())
+    };
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.file_name().to_str()?.parse::<u32>().ok()?, e.path())))
+        // Tiến trình của người dùng khác: không đọc được `exe` → tự bị loại.
+        .filter(|(_, dir)| std::fs::read_link(dir.join("exe")).is_ok_and(|exe| exe == gone) && on_port(dir))
+        .map(|(pid, _)| pid)
+        .collect()
 }
 
 /// Bản dev (`cargo run` không tham số, không có server đi kèm): dùng server đã build trong repo, giống
@@ -280,6 +327,40 @@ pub fn shutdown() {
 
 #[cfg(test)]
 mod tests {
+    /// Server còn chạy từ tệp đã bị thay → tắt; server đúng bản hiện tại, hoặc ở cổng khác → để yên.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn stops_only_replaced_servers() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("zacord-stale-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = dir.join("locord-server");
+        let install = || {
+            let _ = std::fs::remove_file(&server);
+            std::fs::copy("/bin/sh", &server).unwrap();
+        };
+        // `read` chờ mãi ở stdin → giả làm server đang chạy.
+        let run = |port: &str| {
+            Command::new(&server).args(["-c", "read x", "sh", "--port", port]).stdin(Stdio::piped()).spawn().unwrap()
+        };
+        install();
+        let (mut old, mut other_port) = (run("39991"), run("39992"));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(super::replaced_servers(&server, 39991).is_empty(), "chưa thay tệp");
+        install();
+        let mut new = run("39991");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(super::replaced_servers(&server, 39991), [old.id()]);
+        super::stop_replaced(&server, 39991);
+        assert!(old.try_wait().unwrap().is_some());
+        assert!(new.try_wait().unwrap().is_none() && other_port.try_wait().unwrap().is_none());
+        for child in [&mut new, &mut other_port] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Chạy thật: `ZACORD_TEST_SERVER=<đường dẫn zca-server> cargo test server_launch -- --ignored`.
     /// Chép server cạnh file test, chiếm sẵn cổng gốc → phải tự sang cổng kế, rồi dùng lại, rồi tắt.
     #[test]

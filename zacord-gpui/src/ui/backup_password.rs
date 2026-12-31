@@ -26,6 +26,8 @@ pub enum Mode {
 
 pub struct BackupPasswordDialog {
     mode: Mode,
+    /// Dòng nói rõ bản sao lưu nào / gửi đi đâu.
+    note: Option<SharedString>,
     password: Entity<TextInput>,
     confirm: Entity<TextInput>,
     error: Option<SharedString>,
@@ -55,7 +57,12 @@ impl BackupPasswordDialog {
             })
             .detach();
         }
-        BackupPasswordDialog { mode, password, confirm, error: None }
+        BackupPasswordDialog { mode, note: None, password, confirm, error: None }
+    }
+
+    pub fn with_note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -100,6 +107,9 @@ impl Render for BackupPasswordDialog {
                     .flex_col()
                     .gap(px(10.))
                     .p(px(16.))
+                    .when_some(self.note.clone(), |d, note| {
+                        d.child(div().text_size(px(13.)).text_color(rgb(theme::TEXT_BRIGHT)).child(note))
+                    })
                     .child(if export {
                         muted(
                             "Lịch sử clipboard và Ví QR được mã hoá bằng mật khẩu này (PBKDF2-HMAC-SHA-512 → AES-256-GCM) để \

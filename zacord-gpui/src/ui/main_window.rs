@@ -486,6 +486,10 @@ impl MainWindow {
         self.others.iter().find(|o| o.client.kind() == kind)
     }
 
+    fn client_of(&self, kind: AccountKind) -> ZcaClient {
+        self.slot(kind).map(|o| o.client.clone()).unwrap_or_else(|| self.client.clone())
+    }
+
     /// Tài khoản `kind` đã đăng nhập chưa (dù đang dùng hay đang ẩn).
     fn is_logged_in(&self, kind: AccountKind) -> bool {
         if self.kind() == kind { self.logged_in } else { self.slot(kind).is_some_and(|o| o.logged_in) }
@@ -970,15 +974,26 @@ impl MainWindow {
                 // Phiên có thể đã được server auto-reconnect sẵn → kiểm tra trạng thái trước;
                 // chưa live → thử reconnect bằng credentials đã lưu.
                 match client.session_status(&saved) {
-                    Ok(true) => true,
-                    _ => client.reconnect(&saved).is_ok(),
+                    Ok(true) => Ok(()),
+                    _ => client.reconnect(&saved).map(|_| ()),
                 }
             },
-            move |this, logged_in, cx| {
-                if logged_in {
-                    this.on_logged_in(cx)
-                } else if interactive {
-                    this.show_login(cx)
+            move |this, result, cx| {
+                match result {
+                    _ if this.logged_in => {} // vừa quét QR trong lúc chờ
+                    Ok(()) => this.on_logged_in(cx),
+                    // Lotus / Telegram chưa kết luận được (mạng chập chờn, máy chủ còn đang nối) → hỏi lại; chỉ 401
+                    // mới là phải đăng nhập lại.
+                    Err(e) if this.client.is_mtproto() && e.status != 401 => {
+                        log::info!("{}: chưa nối lại được ({}) → thử lại", this.kind().service_name(), e.message);
+                        this.after_for(cx, Duration::from_secs(3), move |this, cx| {
+                            if !this.logged_in {
+                                this.try_auto_login(interactive, cx);
+                            }
+                        });
+                    }
+                    Err(_) if interactive => this.show_login(cx),
+                    Err(_) => {}
                 }
             },
         );
@@ -990,6 +1005,11 @@ impl MainWindow {
         if self.kind() != self.visible {
             return;
         }
+        self.open_login(cx);
+    }
+
+    /// Mở hộp đăng nhập của tài khoản đang ở vị trí "đang dùng" (kể cả khi nó đang ẩn).
+    fn open_login(&mut self, cx: &mut Context<Self>) {
         // Hộp đăng nhập của tài khoản này đang mở → không mở thêm.
         if let Some(existing) = self.login_dialog.as_ref().and_then(|w| w.upgrade())
             && self.modals.iter().any(|m| m.id == existing.entity_id())
@@ -1231,7 +1251,7 @@ impl MainWindow {
                 self.chat.update(cx, |chat, cx| chat.debug_select_last_text(a, b, skip, cx));
             }
             "settings:library" => {
-                let dialog = cx.new(|cx| SettingsDialog::new(self.client.clone(), cx).with_library_page());
+                let dialog = cx.new(|cx| SettingsDialog::new(self.client_of(AccountKind::Zalo), self.client_of(AccountKind::Telegram), cx).with_library_page());
                 self.push_modal(dialog, cx);
             }
             other if other.starts_with("video:") => {
@@ -1333,6 +1353,14 @@ impl MainWindow {
     fn refresh_conversations(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         self.api_for(cx, move || client.conversations(), |this, result, cx| {
+            // Chưa nạp được lần nào (máy chủ của kênh không trả lời) → thử lại, không để danh sách trống mãi.
+            if result.is_err() && this.logged_in && !this.auto_opened {
+                this.after_for(cx, Duration::from_secs(5), |this, cx| {
+                    if this.logged_in && !this.auto_opened {
+                        this.refresh_conversations(cx);
+                    }
+                });
+            }
             if let Ok(convs) = result {
                 this.conv_list.update(cx, |list, cx| list.set_conversations(&convs, cx));
                 // Dev: `ZACORD_OPEN_THREAD=<convId>` mở sẵn một hội thoại khi khởi động.
@@ -1560,7 +1588,7 @@ impl MainWindow {
             }
             // Bánh răng → mở popup Cài đặt (mục "Dữ liệu" có đồng bộ tin cũ từ điện thoại).
             ConvListEvent::SettingsRequested => {
-                let dialog = cx.new(|cx| SettingsDialog::new(self.client.clone(), cx));
+                let dialog = cx.new(|cx| SettingsDialog::new(self.client_of(AccountKind::Zalo), self.client_of(AccountKind::Telegram), cx));
                 self.push_modal(dialog, cx);
             }
             // Hội thoại mới chưa rõ tên/avatar → tải lại /conversations (debounce, gộp nhiều lần).
@@ -1673,8 +1701,16 @@ impl MainWindow {
             AppEvent::RefreshConversations => self.refresh_conversations(cx),
             AppEvent::OpenWallet(select) => self.open_wallet(*select, cx),
             AppEvent::WalletChanged => self.info_panel.update(cx, |panel, cx| panel.reload_bank(cx)),
+            AppEvent::Login(kind) => {
+                self.with_account(*kind, cx, |this, cx| this.open_login(cx));
+                // `with_account` trả focus về chỗ cũ → đưa lại cho hộp vừa mở.
+                if let Some(top) = self.modals.last() {
+                    self.pending_focus = Some(top.focus.clone());
+                }
+                cx.notify();
+            }
             AppEvent::OpenBankLookupSettings => {
-                let dialog = cx.new(|cx| SettingsDialog::new(self.client.clone(), cx).with_bank_page());
+                let dialog = cx.new(|cx| SettingsDialog::new(self.client_of(AccountKind::Zalo), self.client_of(AccountKind::Telegram), cx).with_bank_page());
                 self.push_modal(dialog, cx);
             }
             AppEvent::BankLookupKeysChanged => self.chat.update(cx, |chat, cx| chat.retry_bank_holders(cx)),

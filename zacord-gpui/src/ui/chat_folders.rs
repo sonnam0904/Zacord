@@ -258,7 +258,7 @@ fn defaults(kind: AccountKind) -> Vec<ChatFolder> {
     let lotus = if kind == AccountKind::Lotus { LOTUS_DEFAULTS } else { &[] };
     DEFAULTS
         .iter()
-        // Lotus / Telegram không có khái niệm "người lạ" (Lotus thay bằng "Mặc kệ").
+        // Lotus / Telegram: không tạo sẵn thư mục "Người lạ" (Lotus thay bằng "Mặc kệ"); nhãn ở từng người vẫn có.
         .filter(|d| !(kind.is_mtproto() && d.3 == "non_contacts"))
         .chain(lotus)
         .map(|&(name, icon, color, ty)| ChatFolder {
